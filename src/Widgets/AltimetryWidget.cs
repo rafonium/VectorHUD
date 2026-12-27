@@ -1,0 +1,512 @@
+using System;
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using VectorHUD.Core;
+using VectorHUD.Integrations;
+using VectorHUD.Rendering;
+using VectorHUD.Windowing;
+
+namespace VectorHUD.Widgets
+{
+    /// <summary>
+    /// Altimetry & Customizable KER Telemetry widget (DESIGN_GUIDE.md + altimetry.html):
+    /// - Left 134px: ASL|AGL, Config popup trigger, full-width RSS/KSP altitude row, log center-zero VSI bar + value.
+    /// - Right 217px: 10 dense customizable KER/SystemHeat/Stock telemetry slots (2x5 grid) + right-expand wing (5 extra slots).
+    /// - Header-draggable fixed-height Telemetry Customizer popup (PRIMARY|EXTENDED, 5 presets, 6 KER categories, ALT FMT AUTO|KSP).
+    /// - Supports Flight, Map View, and Tracking Station selected-vessel orbit telemetry.
+    /// </summary>
+    public sealed class AltimetryWidget
+    {
+        public WidgetFrame Frame { get; }
+
+        private readonly VectorHudSettings _cfg;
+        private readonly KerBridge _ker;
+        private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(48);
+
+        private VectorRectGraphic _aslBg, _aglBg, _extBtnBg, _vsiBar;
+        private TextMeshProUGUI _aslLbl, _aglLbl, _extBtnLbl, _phaseTag, _altNum, _altUnit, _bodyLbl, _vsiVal;
+        private RectTransform _coreInnerRt;
+        private GameObject _flightTopGroup, _trackTopGroup;
+        private TextMeshProUGUI _trkName, _trkState;
+
+        private readonly TextMeshProUGUI[] _pKeys = new TextMeshProUGUI[10];
+        private readonly TextMeshProUGUI[] _pVals = new TextMeshProUGUI[10];
+        private readonly TextMeshProUGUI[] _eKeys = new TextMeshProUGUI[5];
+        private readonly TextMeshProUGUI[] _eVals = new TextMeshProUGUI[5];
+
+        // Customizer Popup
+        private PopupFrame _cfgPopup;
+        private RectTransform _catContent, _actContent;
+        private VectorRectGraphic _tabPrimBg, _tabExtBg, _fmtAutoBg, _fmtKspBg;
+        private TextMeshProUGUI _tabPrimLbl, _tabExtLbl, _fmtAutoLbl, _fmtKspLbl, _slotCountLbl;
+        private readonly VectorRectGraphic[] _catBgs = new VectorRectGraphic[6];
+        private readonly TextMeshProUGUI[] _catLbls = new TextMeshProUGUI[6];
+        private readonly string[] _catIds = { "orb", "srf", "vsl", "thm", "rdv", "bdy" };
+
+        private bool _editPrimary = true;
+        private string _activeCat = "orb";
+        private float _nextUpdateTime;
+
+        public AltimetryWidget(Transform canvasRoot, VectorHudSettings cfg, KerBridge ker)
+        {
+            _cfg = cfg;
+            _ker = ker;
+            Frame = WidgetFrame.Create("altimetry", canvasRoot, 352f, 94f, 164f);
+            BuildCore();
+            BuildExtendedWing();
+            BuildCustomizerPopup(canvasRoot);
+            SyncSlotLabels();
+            Frame.OnWingSideChanged += ApplySideLayout;
+            ApplySideLayout(Frame.IsWingFlippedLeft);
+        }
+
+        private void BuildCore()
+        {
+            Transform root = Frame.ContentRect;
+
+            // Inner container holding Section 1 + Seam + 10 Telemetry Slots (shifts cleanly when wing flips left!)
+            var innerGo = VectorResources.CreateUIObject("AltInner", root);
+            _coreInnerRt = innerGo.GetComponent<RectTransform>();
+            VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 332f, 94f);
+            Transform inner = innerGo.transform;
+
+            // Vertical seam at x = 134
+            var seam = VectorResources.CreatePanel("Seam", inner, VectorResources.Line, Color.clear, 0f);
+            VectorResources.SetTopLeft(seam.rectTransform, 134f, 0f, 1f, 94f);
+
+            // SECTION 1: Flight Top Row (ASL | AGL + Config Button + Phase Tag)
+            _flightTopGroup = VectorResources.CreateUIObject("FlightTop", inner);
+            VectorResources.SetTopLeft(_flightTopGroup.GetComponent<RectTransform>(), 6f, 6f, 122f, 18f);
+
+            VectorResources.CreateButton("AslBtn", _flightTopGroup.transform, "ASL", 7.5f, () => SetAltRef(false), out _aslBg, out _aslLbl);
+            VectorResources.SetTopLeft(_aslBg.rectTransform, 0f, 0f, 27f, 17f);
+
+            VectorResources.CreateButton("AglBtn", _flightTopGroup.transform, "AGL", 7.5f, () => SetAltRef(true), out _aglBg, out _aglLbl);
+            VectorResources.SetTopLeft(_aglBg.rectTransform, 28f, 0f, 27f, 17f);
+
+            VectorResources.CreateButton("CfgBtn", _flightTopGroup.transform, "", 10f, ToggleCustomizer, out var cfgBg, out var cfgLbl);
+            VectorResources.SetButtonStyle(cfgBg, cfgLbl, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
+            cfgBg.Glyph = VectorGlyphType.Sliders;
+            cfgBg.GlyphColor = VectorResources.Fg2;
+            cfgBg.SetVerticesDirty();
+            VectorResources.SetTopLeft(cfgBg.rectTransform, 58f, 0f, 19f, 17f);
+
+            _phaseTag = VectorResources.CreateText("PhaseTag", _flightTopGroup.transform, "LEO", 8f, VectorResources.Accent, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_phaseTag.rectTransform, 80f, 0f, 42f, 17f);
+
+            // Tracking Station Top Row
+            _trackTopGroup = VectorResources.CreateUIObject("TrackTop", inner);
+            VectorResources.SetTopLeft(_trackTopGroup.GetComponent<RectTransform>(), 6f, 6f, 122f, 18f);
+            _trkName = VectorResources.CreateText("TrkName", _trackTopGroup.transform, "VESSEL", 8.5f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold, true);
+            VectorResources.SetTopLeft(_trkName.rectTransform, 0f, 0f, 76f, 18f);
+            _trkState = VectorResources.CreateText("TrkState", _trackTopGroup.transform, "ORBIT", 7.5f, VectorResources.Ok, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_trkState.rectTransform, 78f, 0f, 44f, 18f);
+            _trackTopGroup.SetActive(false);
+
+            // Full-Horizontal Altitude Hero Row (generous 30px height for boosted 18*1.24 = 22.3pt!)
+            _altNum = VectorResources.CreateText("AltNum", inner, "0.0", 17.5f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(_altNum.rectTransform, 7f, 25f, 96f, 30f);
+            _altUnit = VectorResources.CreateText("AltUnit", inner, "m", 9f, VectorResources.FgMuted, TextAlignmentOptions.Right);
+            VectorResources.SetTopLeft(_altUnit.rectTransform, 102f, 32f, 26f, 18f);
+
+            // Log Center-Zero VSI Bar + Body / VSI readout directly below
+            _vsiBar = VectorResources.CreatePanel("VsiBar", inner, new Color(1f, 1f, 1f, 0.08f), Color.clear, 0f);
+            _vsiBar.UseProgressFill = true;
+            _vsiBar.ProgressStart = 0.5f;
+            _vsiBar.ProgressEnd = 0.5f;
+            VectorResources.SetTopLeft(_vsiBar.rectTransform, 7f, 62f, 120f, 3f);
+
+            var vsiZero = VectorResources.CreatePanel("VsiZero", _vsiBar.transform, new Color(1f, 1f, 1f, 0.40f), Color.clear, 0f);
+            VectorResources.SetTopLeft(vsiZero.rectTransform, 60f, -1f, 1f, 5f);
+
+            _bodyLbl = VectorResources.CreateText("BodyLbl", inner, "EARTH", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left);
+            VectorResources.SetTopLeft(_bodyLbl.rectTransform, 7f, 72f, 52f, 14f);
+
+            _vsiVal = VectorResources.CreateText("VsiVal", inner, "+0.0 m/s", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_vsiVal.rectTransform, 58f, 72f, 69f, 14f);
+
+            // SECTION 2: 2x5 Dense Customizable Telemetry Slots (10 slots) + Expand Button '›'
+            for (int i = 0; i < 10; i++)
+            {
+                int row = i / 2;
+                int col = i % 2;
+                float x = 141f + col * 96f;
+                float y = 6f + row * 16.5f;
+
+                _pKeys[i] = VectorResources.CreateText("PK_" + i, inner, "", 7.4f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+                VectorResources.SetTopLeft(_pKeys[i].rectTransform, x, y, 32f, 15.5f);
+
+                _pVals[i] = VectorResources.CreateText("PV_" + i, inner, "--", 8.2f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
+                VectorResources.SetTopLeft(_pVals[i].rectTransform, x + 30f, y, 60f, 15.5f);
+
+                if (row < 4)
+                {
+                    var div = VectorResources.CreatePanel("PD_" + i, inner, VectorResources.LineSoft, Color.clear, 0f);
+                    VectorResources.SetTopLeft(div.rectTransform, x, y + 15.5f, 90f, 1f);
+                }
+            }
+
+            VectorResources.CreateButton("ExtToggle", root, "›", 10f, ToggleExtendedWing, out _extBtnBg, out _extBtnLbl);
+            VectorResources.SetTopLeft(_extBtnBg.rectTransform, 333f, 6f, 14f, 82f);
+        }
+
+        private void BuildExtendedWing()
+        {
+            Transform w = Frame.WingRect;
+            for (int i = 0; i < 5; i++)
+            {
+                float y = 6f + i * 16.5f;
+                _eKeys[i] = VectorResources.CreateText("EK_" + i, w, "", 7.5f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+                VectorResources.SetTopLeft(_eKeys[i].rectTransform, 8f, y, 54f, 15f);
+
+                _eVals[i] = VectorResources.CreateText("EV_" + i, w, "--", 8.5f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
+                VectorResources.SetTopLeft(_eVals[i].rectTransform, 64f, y, 92f, 15f);
+
+                if (i < 4)
+                {
+                    var div = VectorResources.CreatePanel("ED_" + i, w, VectorResources.LineSoft, Color.clear, 0f);
+                    VectorResources.SetTopLeft(div.rectTransform, 8f, y + 15.5f, 148f, 1f);
+                }
+            }
+        }
+
+        private void BuildCustomizerPopup(Transform canvasRoot)
+        {
+            _cfgPopup = PopupFrame.Create("TelemetryConfig", canvasRoot, 472f, 296f, 26f, 28f);
+
+            // Header: PRIMARY | EXTENDED + 5 quick presets
+            VectorResources.CreateButton("TabPrim", _cfgPopup.HeaderRect, "PRIMARY", 8f, () => { _editPrimary = true; RebuildCustomizerLists(); }, out _tabPrimBg, out _tabPrimLbl);
+            VectorResources.SetTopLeft(_tabPrimBg.rectTransform, 6f, 4f, 58f, 18f);
+
+            VectorResources.CreateButton("TabExt", _cfgPopup.HeaderRect, "EXTENDED", 8f, () => { _editPrimary = false; RebuildCustomizerLists(); }, out _tabExtBg, out _tabExtLbl);
+            VectorResources.SetTopLeft(_tabExtBg.rectTransform, 66f, 4f, 62f, 18f);
+
+            string[] presets = { "ASCENT", "ORBIT", "LAND", "HEAT", "RDV" };
+            for (int i = 0; i < presets.Length; i++)
+            {
+                string pre = presets[i];
+                VectorResources.CreateButton("Pre_" + pre, _cfgPopup.HeaderRect, pre, 7.5f, () => ApplyPreset(pre), out var pb, out var pl);
+                VectorResources.SetButtonStyle(pb, pl, VectorResources.WellBg, VectorResources.Line, VectorResources.FgMuted);
+                VectorResources.SetTopLeft(pb.rectTransform, 138f + i * 44f, 5f, 41f, 16f);
+            }
+
+            // Body split: Left 6-category catalog (250px) | Right active slots (195px)
+            Transform body = _cfgPopup.BodyRect;
+            string[] catLabels = { "ORB", "SRF", "VSL", "THM", "RDV", "BDY" };
+            for (int i = 0; i < 6; i++)
+            {
+                string cid = _catIds[i];
+                VectorResources.CreateButton("Cat_" + cid, body, catLabels[i], 7.5f, () => { _activeCat = cid; RebuildCustomizerLists(); }, out _catBgs[i], out _catLbls[i]);
+                VectorResources.SetTopLeft(_catBgs[i].rectTransform, i * 41f, 0f, 39f, 18f);
+            }
+
+            var catScrollHost = VectorResources.CreateUIObject("CatScrollHost", body);
+            VectorResources.SetTopLeft(catScrollHost.GetComponent<RectTransform>(), 0f, 22f, 246f, 206f);
+            PopupFrame.CreateOverlayScrollView(catScrollHost.transform, out _catContent);
+
+            var midSeam = VectorResources.CreatePanel("MidSeam", body, VectorResources.Line, Color.clear, 0f);
+            VectorResources.SetTopLeft(midSeam.rectTransform, 252f, 0f, 1f, 228f);
+
+            _slotCountLbl = VectorResources.CreateText("SlotCount", body, "SLOTS 10/10", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(_slotCountLbl.rectTransform, 260f, 2f, 190f, 14f);
+
+            var actScrollHost = VectorResources.CreateUIObject("ActScrollHost", body);
+            VectorResources.SetTopLeft(actScrollHost.GetComponent<RectTransform>(), 260f, 22f, 196f, 206f);
+            PopupFrame.CreateOverlayScrollView(actScrollHost.transform, out _actContent);
+
+            // Footer: ALT FMT AUTO | KSP + DONE
+            var fmtLbl = VectorResources.CreateText("FmtLbl", _cfgPopup.FooterRect, "ALT FMT", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left);
+            VectorResources.SetTopLeft(fmtLbl.rectTransform, 8f, 7f, 44f, 14f);
+
+            VectorResources.CreateButton("FmtAuto", _cfgPopup.FooterRect, "AUTO", 7.5f, () => SetAltFormat(AltitudeFormatMode.AutoMetric), out _fmtAutoBg, out _fmtAutoLbl);
+            VectorResources.SetTopLeft(_fmtAutoBg.rectTransform, 54f, 5f, 38f, 18f);
+
+            VectorResources.CreateButton("FmtKsp", _cfgPopup.FooterRect, "KSP", 7.5f, () => SetAltFormat(AltitudeFormatMode.StockKsp), out _fmtKspBg, out _fmtKspLbl);
+            VectorResources.SetTopLeft(_fmtKspBg.rectTransform, 94f, 5f, 38f, 18f);
+
+            VectorResources.CreateButton("DoneCfg", _cfgPopup.FooterRect, "DONE", 8f, () => { _cfg.SaveAll(); _cfgPopup.Hide(); }, out var dBg, out var dLbl);
+            VectorResources.SetButtonStyle(dBg, dLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
+            VectorResources.SetTopLeft(dBg.rectTransform, 412f, 5f, 52f, 18f);
+        }
+
+        private void ToggleCustomizer()
+        {
+            _cfgPopup.Toggle();
+            if (_cfgPopup.IsOpen) RebuildCustomizerLists();
+        }
+
+        private void ToggleExtendedWing()
+        {
+            bool next = !Frame.IsWingOpen;
+            Frame.SetWingOpen(next);
+            UpdateExtToggleVisual();
+        }
+
+        private void ApplySideLayout(bool flippedLeft)
+        {
+            if (flippedLeft)
+            {
+                VectorResources.SetTopLeft(_extBtnBg.rectTransform, 5f, 6f, 14f, 82f);
+                VectorResources.SetTopLeft(_coreInnerRt, 20f, 0f, 332f, 94f);
+            }
+            else
+            {
+                VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 332f, 94f);
+                VectorResources.SetTopLeft(_extBtnBg.rectTransform, 333f, 6f, 14f, 82f);
+            }
+            UpdateExtToggleVisual();
+        }
+
+        private void UpdateExtToggleVisual()
+        {
+            bool open = Frame.IsWingOpen;
+            bool left = Frame.IsWingFlippedLeft;
+            _extBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            VectorResources.SetButtonStyle(_extBtnBg, _extBtnLbl,
+                open ? VectorResources.AccentFill : VectorResources.Surface1,
+                open ? VectorResources.Accent : VectorResources.Line,
+                open ? VectorResources.Accent : VectorResources.FgMuted);
+        }
+
+        private void SetAltRef(bool agl)
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (v != null)
+            {
+                v.altimeterDisplayState = agl ? AltimeterDisplayState.AGL : AltimeterDisplayState.ASL;
+                GameEvents.OnAltimeterDisplayModeToggle.Fire(v.altimeterDisplayState);
+            }
+        }
+
+        private void SetAltFormat(AltitudeFormatMode mode)
+        {
+            _cfg.AltitudeFormat = mode;
+            _cfg.SaveAll();
+            RefreshFormatButtons();
+        }
+
+        private void RefreshFormatButtons()
+        {
+            bool isAuto = _cfg.AltitudeFormat == AltitudeFormatMode.AutoMetric;
+            VectorResources.SetButtonStyle(_fmtAutoBg, _fmtAutoLbl, isAuto ? VectorResources.Fg : VectorResources.WellBg, VectorResources.Line, isAuto ? VectorResources.WellBg : VectorResources.FgMuted);
+            VectorResources.SetButtonStyle(_fmtKspBg, _fmtKspLbl, !isAuto ? VectorResources.Fg : VectorResources.WellBg, VectorResources.Line, !isAuto ? VectorResources.WellBg : VectorResources.FgMuted);
+        }
+
+        private void ApplyPreset(string name)
+        {
+            _cfg.PrimaryTelemetrySlots.Clear();
+            _cfg.ExtendedTelemetrySlots.Clear();
+            switch (name)
+            {
+                case "ASCENT":
+                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "ap", "tap", "pe", "tpe", "dynq", "mach", "aoa", "inc", "atmeff", "mass" });
+                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "twr", "critpct", "hotskin", "shmaxk", "ec" });
+                    break;
+                case "LAND":
+                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "impt", "hspd", "terr", "biome", "twr", "mass", "grav", "aoa", "pe", "ec" });
+                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "ap", "inc", "ecc", "shmaxk", "shflux" });
+                    break;
+                case "HEAT":
+                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "critpct", "hotskin", "hotcore", "cflux", "dynq", "mach", "aoa", "impt", "pe", "shmaxk" });
+                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "shflux", "mass", "ec", "hspd", "terr" });
+                    break;
+                case "RDV":
+                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "relinc", "csep", "tca", "phase", "ap", "pe", "per", "inc", "ecc", "ec" });
+                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "sma", "lan", "argpe", "mass", "shmaxk" });
+                    break;
+                default: // ORBIT
+                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "ap", "tap", "pe", "tpe", "inc", "ecc", "per", "sma", "lan", "argpe" });
+                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "ec", "mass", "shmaxk", "shflux", "grav" });
+                    break;
+            }
+            SyncSlotLabels();
+            RebuildCustomizerLists();
+        }
+
+        private void SyncSlotLabels()
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                bool has = i < _cfg.PrimaryTelemetrySlots.Count;
+                _pKeys[i].text = has ? KerBridge.GetDef(_cfg.PrimaryTelemetrySlots[i]).ShortLabel : string.Empty;
+                if (!has) _pVals[i].text = string.Empty;
+            }
+            for (int i = 0; i < 5; i++)
+            {
+                bool has = i < _cfg.ExtendedTelemetrySlots.Count;
+                _eKeys[i].text = has ? KerBridge.GetDef(_cfg.ExtendedTelemetrySlots[i]).ShortLabel : string.Empty;
+                if (!has) _eVals[i].text = string.Empty;
+            }
+        }
+
+        private void RebuildCustomizerLists()
+        {
+            VectorResources.SetButtonStyle(_tabPrimBg, _tabPrimLbl, _editPrimary ? VectorResources.Accent : VectorResources.WellBg, VectorResources.Line, _editPrimary ? VectorResources.WellBg : VectorResources.FgMuted);
+            VectorResources.SetButtonStyle(_tabExtBg, _tabExtLbl, !_editPrimary ? VectorResources.Accent : VectorResources.WellBg, VectorResources.Line, !_editPrimary ? VectorResources.WellBg : VectorResources.FgMuted);
+            RefreshFormatButtons();
+
+            for (int i = 0; i < 6; i++)
+            {
+                bool sel = _catIds[i] == _activeCat;
+                VectorResources.SetButtonStyle(_catBgs[i], _catLbls[i], sel ? VectorResources.Fg : VectorResources.WellBg, VectorResources.Line, sel ? VectorResources.WellBg : VectorResources.FgMuted);
+            }
+
+            List<string> list = _editPrimary ? _cfg.PrimaryTelemetrySlots : _cfg.ExtendedTelemetrySlots;
+            int max = _editPrimary ? 10 : 5;
+            _slotCountLbl.text = $"SLOTS {list.Count}/{max}";
+
+            ClearChildren(_catContent);
+            for (int i = 0; i < KerBridge.Catalog.Length; i++)
+            {
+                var def = KerBridge.Catalog[i];
+                if (def.Category != _activeCat) continue;
+                bool added = list.Contains(def.Id);
+                string capId = def.Id;
+
+                var btn = VectorResources.CreateButton("CatItem_" + def.Id, _catContent, def.DisplayName + (added ? "  ✓" : "  +"), 8.5f, () =>
+                {
+                    int idx = list.IndexOf(capId);
+                    if (idx >= 0) { if (list.Count > 1) list.RemoveAt(idx); }
+                    else if (list.Count < max) list.Add(capId);
+                    else list[max - 1] = capId;
+                    SyncSlotLabels();
+                    RebuildCustomizerLists();
+                }, out var bg, out var lbl);
+
+                lbl.alignment = TextAlignmentOptions.MidlineLeft;
+                VectorResources.Stretch(lbl.rectTransform, 6f, 0f, 6f, 0f);
+                var le = btn.gameObject.AddComponent<UnityEngine.UI.LayoutElement>();
+                le.preferredHeight = 22f;
+                VectorResources.SetButtonStyle(bg, lbl,
+                    added ? VectorResources.AccentFill : VectorResources.Surface1,
+                    added ? VectorResources.Accent : VectorResources.Line,
+                    added ? VectorResources.Accent : VectorResources.Fg);
+            }
+
+            ClearChildren(_actContent);
+            for (int i = 0; i < list.Count; i++)
+            {
+                int idx = i;
+                var def = KerBridge.GetDef(list[i]);
+                var row = VectorResources.CreatePanel("ActSlot_" + i, _actContent, VectorResources.WellBg, VectorResources.Line, 1f, false);
+                var le = row.gameObject.AddComponent<UnityEngine.UI.LayoutElement>();
+                le.preferredHeight = 22f;
+
+                var nameTxt = VectorResources.CreateText("N", row.transform, def.DisplayName, 8.5f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Normal, true);
+                VectorResources.Stretch(nameTxt.rectTransform, 6f, 0f, 54f, 0f);
+
+                VectorResources.CreateButton("Up", row.transform, "^", 8.5f, () => { if (idx > 0) { Swap(list, idx, idx - 1); SyncSlotLabels(); RebuildCustomizerLists(); } }, out var uBg, out _);
+                VectorResources.SetTopLeft(uBg.rectTransform, 136f, 3f, 16f, 16f);
+
+                VectorResources.CreateButton("Dn", row.transform, "v", 8f, () => { if (idx < list.Count - 1) { Swap(list, idx, idx + 1); SyncSlotLabels(); RebuildCustomizerLists(); } }, out var dBg, out _);
+                VectorResources.SetTopLeft(dBg.rectTransform, 154f, 3f, 16f, 16f);
+
+                VectorResources.CreateButton("Rm", row.transform, "×", 9f, () => { if (list.Count > 1) { list.RemoveAt(idx); SyncSlotLabels(); RebuildCustomizerLists(); } }, out var rBg, out var rLbl);
+                VectorResources.SetButtonStyle(rBg, rLbl, Color.clear, Color.clear, VectorResources.FgMuted);
+                VectorResources.SetTopLeft(rBg.rectTransform, 172f, 3f, 16f, 16f);
+            }
+        }
+
+        private static void Swap(List<string> l, int a, int b) { string tmp = l[a]; l[a] = l[b]; l[b] = tmp; }
+        private static void ClearChildren(Transform t)
+        {
+            for (int i = t.childCount - 1; i >= 0; i--) UnityEngine.Object.Destroy(t.GetChild(i).gameObject);
+        }
+
+        public void UpdateFrame(Vessel vessel, bool isTrackingStation)
+        {
+            if (!Frame.gameObject.activeInHierarchy) return;
+            if (Time.unscaledTime < _nextUpdateTime) return;
+            _nextUpdateTime = Time.unscaledTime + 0.08f; // ~12.5 Hz
+
+            // In Tracking Station, inspect PlanetariumCamera.fetch.target.vessel
+            Orbit obt = null;
+            if (isTrackingStation)
+            {
+                vessel = PlanetariumCamera.fetch?.target?.vessel;
+                if (vessel == null) return;
+                obt = vessel.orbit;
+                _flightTopGroup.SetActive(false);
+                _trackTopGroup.SetActive(true);
+                _trkName.text = vessel.vesselName;
+                _trkState.text = vessel.situation.ToString().ToUpperInvariant();
+            }
+            else
+            {
+                if (vessel == null) return;
+                obt = vessel.orbit;
+                _flightTopGroup.SetActive(true);
+                _trackTopGroup.SetActive(false);
+
+                bool isAgl = vessel.altimeterDisplayState == AltimeterDisplayState.AGL;
+                VectorResources.SetButtonStyle(_aslBg, _aslLbl, !isAgl ? VectorResources.Fg : VectorResources.WellBg, VectorResources.Line, !isAgl ? VectorResources.WellBg : VectorResources.FgMuted);
+                VectorResources.SetButtonStyle(_aglBg, _aglLbl, isAgl ? VectorResources.Fg : VectorResources.WellBg, VectorResources.Line, isAgl ? VectorResources.WellBg : VectorResources.FgMuted);
+
+                bool inAtmo = vessel.mainBody != null && vessel.mainBody.atmosphere && vessel.altitude < vessel.mainBody.atmosphereDepth;
+                if (inAtmo)
+                {
+                    _fmt.Clear(); _fmt.Append('M'); _fmt.AppendFixed(vessel.mach, 2); _fmt.Commit(_phaseTag);
+                    _phaseTag.color = VectorResources.Amber;
+                }
+                else
+                {
+                    _phaseTag.text = vessel.situation == Vessel.Situations.ORBITING ? "ORB" : "VAC";
+                    _phaseTag.color = VectorResources.Accent;
+                }
+            }
+
+            // Altitude hero (AUTO or Stock KSP format)
+            double alt = (!isTrackingStation && vessel.altimeterDisplayState == AltimeterDisplayState.AGL)
+                ? vessel.radarAltitude : vessel.altitude;
+            string unit = _fmt.FormatAltitudeNumber(alt, _cfg.AltitudeFormat == AltitudeFormatMode.StockKsp);
+            _fmt.Commit(_altNum);
+            _altUnit.text = unit;
+
+            // VSI bar + readout
+            double vsi = vessel.verticalSpeed;
+            _fmt.Clear();
+            _fmt.AppendFixed(vsi, 1, false, true);
+            _fmt.Append(" m/s");
+            _fmt.Commit(_vsiVal);
+            _vsiVal.color = vsi > 0.5 ? VectorResources.Ok : (vsi < -15.0 ? VectorResources.Danger : (vsi < -0.5 ? VectorResources.Amber : VectorResources.Fg2));
+
+            float logFrac = Mathf.Min(1f, (float)(Math.Log10(1.0 + Math.Abs(vsi)) / 3.2)) * 0.5f;
+            if (vsi >= 0.0)
+            {
+                _vsiBar.ProgressStart = 0.5f;
+                _vsiBar.ProgressEnd = 0.5f + logFrac;
+                _vsiBar.ProgressColor = VectorResources.Ok;
+            }
+            else
+            {
+                _vsiBar.ProgressStart = 0.5f - logFrac;
+                _vsiBar.ProgressEnd = 0.5f;
+                _vsiBar.ProgressColor = vsi < -15.0 ? VectorResources.Danger : VectorResources.Amber;
+            }
+            _vsiBar.SetVerticesDirty();
+
+            if (vessel.mainBody != null) _bodyLbl.text = vessel.mainBody.displayName.Split('^')[0].ToUpperInvariant();
+
+            // Request ONLY active KER processors & fill customizable slots
+            _ker.RequestActiveProcessors(_cfg.PrimaryTelemetrySlots, _cfg.ExtendedTelemetrySlots, Frame.IsWingOpen);
+
+            for (int i = 0; i < 10 && i < _cfg.PrimaryTelemetrySlots.Count; i++)
+            {
+                var sample = _ker.FormatField(_cfg.PrimaryTelemetrySlots[i], vessel, obt, _fmt);
+                _fmt.Commit(_pVals[i]);
+                _pVals[i].color = sample.ValueColor;
+            }
+
+            if (Frame.IsWingOpen)
+            {
+                for (int i = 0; i < 5 && i < _cfg.ExtendedTelemetrySlots.Count; i++)
+                {
+                    var sample = _ker.FormatField(_cfg.ExtendedTelemetrySlots[i], vessel, obt, _fmt);
+                    _fmt.Commit(_eVals[i]);
+                    _eVals[i].color = sample.ValueColor;
+                }
+            }
+        }
+    }
+}

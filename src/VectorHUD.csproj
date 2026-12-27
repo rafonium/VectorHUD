@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>VectorHUD</AssemblyName>
+    <RootNamespace>VectorHUD</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+
+    <!-- KSP 1.12.5 opt-in references (soft-optional bridges use cached reflection for MechJeb/KER/SystemHeat) -->
+    <KspUseCore>true</KspUseCore>
+    <KspUseUnityExtras>false</KspUseUnityExtras>
+    <KspUseHarmony>false</KspUseHarmony>
+    <KspUseClickThroughBlocker>false</KspUseClickThroughBlocker>
+    <KspUseToolbarControl>false</KspUseToolbarControl>
+    <KspUsePublicizer>false</KspUsePublicizer>
+
+    <!-- Safety guard: fail build if KSP/Unity/mod DLLs leak into output -->
+    <KspDevVerifyOutput>true</KspDevVerifyOutput>
+  </PropertyGroup>
+</Project>

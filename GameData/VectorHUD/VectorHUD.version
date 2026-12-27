@@ -1,0 +1,31 @@
+{
+  "NAME": "VectorHUD",
+  "URL": "https://raw.githubusercontent.com/rafonium/VectorHUD/main/GameData/VectorHUD/VectorHUD.version",
+  "DOWNLOAD": "https://github.com/rafonium/VectorHUD/releases",
+  "GITHUB": {
+    "USERNAME": "rafonium",
+    "REPOSITORY": "VectorHUD",
+    "ALLOW_PRE_RELEASE": true
+  },
+  "VERSION": {
+    "MAJOR": 0,
+    "MINOR": 1,
+    "PATCH": 0,
+    "BUILD": 0
+  },
+  "KSP_VERSION": {
+    "MAJOR": 1,
+    "MINOR": 12,
+    "PATCH": 5
+  },
+  "KSP_VERSION_MIN": {
+    "MAJOR": 1,
+    "MINOR": 12,
+    "PATCH": 0
+  },
+  "KSP_VERSION_MAX": {
+    "MAJOR": 1,
+    "MINOR": 12,
+    "PATCH": 99
+  }
+}
