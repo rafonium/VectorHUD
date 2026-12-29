@@ -12,11 +12,11 @@ namespace VectorHUD.Rendering
     }
 
     /// <summary>
-    /// Pure-C# resolution-independent spherical Vector NavBall MaskableGraphic.
+    /// Pure-C# resolution-independent spherical Vector NavBall MaskableGraphic with analytical
+    /// vertex-alpha anti-aliasing (zero RenderTextures, zero shaders, zero GC per frame).
     /// Uses mathematically exact convex-majority hemisphere projection (zero concave crescent artifacts
-    /// at any pitch/roll), seamless rim-to-rim horizon line, clipped latitude/meridian grid,
-    /// bezel-bounded attitude vector markers, PLAN ghost reticle, and center aircraft reticle.
-    /// Zero GC allocation inside OnPopulateMesh.
+    /// at any pitch/roll), continuous miter-joined AA horizon/latitude/meridian curves, 3-band AA bezel,
+    /// bezel-bounded AA attitude vector markers, PLAN ghost reticle, and center aircraft reticle.
     /// </summary>
     public sealed class VectorNavBallGraphic : MaskableGraphic
     {
@@ -41,10 +41,19 @@ namespace VectorHUD.Rendering
         public NavMarkerData AntiTarget;
         public NavMarkerData Maneuver;
         public NavMarkerData PlanGhost;
+        public NavMarkerData TrajPlanned;
+        public NavMarkerData TrajCorrected;
 
-        private const int CircleSegs = 72;
-        private const int HorizonSteps = 48;
-        private readonly Vector2[] _polyScratch = new Vector2[160];
+        private const int CircleSegs = 96;
+        private const int HorizonSteps = 64;
+        private const int RimSteps = 48;
+        private const int LatSegs = 96;
+        private const int MeridianSegs = 48;
+
+        // Preallocated scratch buffers (zero GC allocation inside OnPopulateMesh)
+        private readonly Vector2[] _polyScratch = new Vector2[192];
+        private readonly Vector2[] _curveScratch = new Vector2[128];
+        private readonly Vector3[] _projScratch = new Vector3[LatSegs];
 
         public void SetOrientation(
             Vector3 up, Vector3 north, Vector3 east,
@@ -78,69 +87,77 @@ namespace VectorHUD.Rendering
             float radius = Mathf.Min(r.width, r.height) * 0.475f;
             if (radius < 12f) return;
             Vector2 center = r.center;
+            float aa = VectorAA.GetAaWidth(this);
 
             GetThemeColors(out Color skyCol, out Color gndCol, out Color horCol, out Color gridMaj, out Color gridMin, out Color northCol, out Color bezelCol, out bool wireframe);
 
-            // 1. Exact Sky & Ground Hemispheres (convex-majority decomposition -> zero concave artifacts!)
-            int horCount = 0;
+            // 1. Exact Sky & Ground Hemispheres with genuine 360-deg analytical AA outer rim (works on any box opacity!)
+            int horCount;
             if (wireframe)
             {
-                AddFilledCircle(vh, center, radius, CircleSegs, skyCol);
-                horCount = ComputeFrontHorizonArc(center, radius);
+                VectorAA.AddCircleFilled(vh, center, radius, CircleSegs, skyCol, aa);
+                horCount = ComputeFrontHorizonArc(center, radius - 0.35f);
             }
             else
             {
-                horCount = DrawExactHemispheres(vh, center, radius, skyCol, gndCol);
+                horCount = DrawExactHemispheres(vh, center, radius, skyCol, gndCol, aa);
             }
 
-            // 2. Pitch Rings (±15, ±30, ±45, ±60) clipped cleanly to sphere rim
-            DrawLatitudeRing(vh, center, radius, 30f, gridMaj, 1.15f);
-            DrawLatitudeRing(vh, center, radius, -30f, gridMaj, 1.15f);
-            DrawLatitudeRing(vh, center, radius, 60f, gridMaj, 1.05f);
-            DrawLatitudeRing(vh, center, radius, -60f, gridMaj, 1.05f);
-            DrawLatitudeRing(vh, center, radius, 15f, gridMin, 0.85f);
-            DrawLatitudeRing(vh, center, radius, -15f, gridMin, 0.85f);
-            DrawLatitudeRing(vh, center, radius, 45f, gridMin, 0.85f);
-            DrawLatitudeRing(vh, center, radius, -45f, gridMin, 0.85f);
+            float gridR = radius - 0.35f;
 
-            // 3. Meridians every 45 deg (0 deg North highlighted red)
+            // 2. Continuous Miter-Joined AA Pitch Rings (±15, ±30, ±45, ±60) clipped cleanly inside sphere rim
+            DrawLatitudeRing(vh, center, gridR,  30f, gridMaj, 1.15f, aa);
+            DrawLatitudeRing(vh, center, gridR, -30f, gridMaj, 1.15f, aa);
+            DrawLatitudeRing(vh, center, gridR,  60f, gridMaj, 1.05f, aa);
+            DrawLatitudeRing(vh, center, gridR, -60f, gridMaj, 1.05f, aa);
+            DrawLatitudeRing(vh, center, gridR,  15f, gridMin, 0.85f, aa);
+            DrawLatitudeRing(vh, center, gridR, -15f, gridMin, 0.85f, aa);
+            DrawLatitudeRing(vh, center, gridR,  45f, gridMin, 0.85f, aa);
+            DrawLatitudeRing(vh, center, gridR, -45f, gridMin, 0.85f, aa);
+
+            // 3. Continuous Miter-Joined AA Meridians every 45 deg (0 deg North highlighted red)
             for (int lon = 0; lon < 360; lon += 45)
             {
                 bool isNorth = lon == 0;
                 bool isCard = (lon % 90) == 0;
-                DrawMeridian(vh, center, radius, lon, isNorth ? northCol : (isCard ? gridMaj : gridMin), isNorth ? 1.8f : (isCard ? 1.05f : 0.8f));
+                DrawMeridian(vh, center, gridR, lon, isNorth ? northCol : (isCard ? gridMaj : gridMin), isNorth ? 1.8f : (isCard ? 1.05f : 0.8f), aa);
             }
 
-            // 4. Seamless Rim-to-Rim Horizon Line (uses exact same front arc as sky/ground seam!)
-            for (int i = 0; i < horCount - 1; i++)
-                VectorRectGraphic.AddLine(vh, _polyScratch[i], _polyScratch[i + 1], 2.0f, horCol);
+            // 4. Seamless Rim-to-Rim AA Horizon Polyline (uses exact same front arc as sky/ground seam!)
+            if (horCount >= 2)
+                VectorAA.AddPolyline(vh, _polyScratch, horCount, 2.0f, horCol, aa, closed: false, featherEnds: false);
 
-            // 5. Crisp Horizon Heading Ticks (every 15 deg, North tick red)
-            DrawHorizonTicks(vh, center, radius, horCol, northCol);
+            // 5. Crisp AA Horizon Heading Ticks (every 15 deg, North tick red)
+            DrawHorizonTicks(vh, center, gridR, horCol, northCol, aa);
 
-            // 6. Outer Bezel Ring + subtle inner rim frame
-            AddCircleOutline(vh, center, radius + 0.5f, CircleSegs, 2.2f, VectorResources.PanelBg);
-            AddCircleOutline(vh, center, radius, CircleSegs, 1.5f, bezelCol);
+            // 6. Crisp 3-Band AA Outer Bezel Ring (transparent-box safe: zero opaque collar ring!)
+            VectorAA.AddCircleOutline(vh, center, radius, CircleSegs, 1.5f, bezelCol, aa);
 
-            // 7. Attitude Vector Markers (cleanly bounded inside NavBall rim!)
-            if (Prograde.Valid)   DrawMarker(vh, center, radius, Prograde.WorldDir,   0, VectorResources.Ok, false);
-            if (Retrograde.Valid) DrawMarker(vh, center, radius, Retrograde.WorldDir, 1, VectorResources.Ok, false);
-            if (Normal.Valid)     DrawMarker(vh, center, radius, Normal.WorldDir,     2, VectorResources.Normal, false);
-            if (AntiNormal.Valid) DrawMarker(vh, center, radius, AntiNormal.WorldDir, 3, VectorResources.Normal, false);
-            if (RadialOut.Valid)  DrawMarker(vh, center, radius, RadialOut.WorldDir,  4, VectorResources.Radial, false);
-            if (RadialIn.Valid)   DrawMarker(vh, center, radius, RadialIn.WorldDir,   4, VectorResources.Radial, false);
-            if (Target.Valid)     DrawMarker(vh, center, radius, Target.WorldDir,     5, VectorResources.TargetPink, false);
-            if (AntiTarget.Valid) DrawMarker(vh, center, radius, AntiTarget.WorldDir, 5, VectorResources.TargetPink, false);
-            if (Maneuver.Valid)   DrawMarker(vh, center, radius, Maneuver.WorldDir,   6, VectorResources.Amber, true);
-            if (PlanGhost.Valid)  DrawMarker(vh, center, radius, PlanGhost.WorldDir,  7, VectorResources.Accent, true);
+            // 7. AA Attitude Vector Markers (cleanly bounded inside NavBall rim!)
+            if (Prograde.Valid)   DrawMarker(vh, center, radius, Prograde.WorldDir,   0, VectorResources.Ok, false, aa);
+            if (Retrograde.Valid) DrawMarker(vh, center, radius, Retrograde.WorldDir, 1, VectorResources.Ok, false, aa);
+            if (Normal.Valid)     DrawMarker(vh, center, radius, Normal.WorldDir,     2, VectorResources.Normal, false, aa);
+            if (AntiNormal.Valid) DrawMarker(vh, center, radius, AntiNormal.WorldDir, 3, VectorResources.Normal, false, aa);
+            if (RadialOut.Valid)  DrawMarker(vh, center, radius, RadialOut.WorldDir,  4, VectorResources.Radial, false, aa);
+            if (RadialIn.Valid)   DrawMarker(vh, center, radius, RadialIn.WorldDir,   4, VectorResources.Radial, false, aa);
+            if (Target.Valid)     DrawMarker(vh, center, radius, Target.WorldDir,     5, VectorResources.TargetPink, false, aa);
+            if (AntiTarget.Valid) DrawMarker(vh, center, radius, AntiTarget.WorldDir, 5, VectorResources.TargetPink, false, aa);
+            if (Maneuver.Valid)      DrawMarker(vh, center, radius, Maneuver.WorldDir,      6, VectorResources.Amber, true, aa);
+            if (PlanGhost.Valid)     DrawMarker(vh, center, radius, PlanGhost.WorldDir,     7, VectorResources.Accent, true, aa);
+            if (TrajPlanned.Valid && TrajCorrected.Valid)
+                DrawSteeringLeash(vh, center, radius, TrajPlanned.WorldDir, TrajCorrected.WorldDir, aa);
+            if (TrajPlanned.Valid)   DrawMarker(vh, center, radius, TrajPlanned.WorldDir,   8, new Color(0.722f, 0.761f, 0.816f, 0.85f), false, aa);
+            if (TrajCorrected.Valid) DrawMarker(vh, center, radius, TrajCorrected.WorldDir, 9, VectorResources.Ok, true, aa);
 
-            // 8. Center Fixed Aircraft Reticle (Amber)
+            // 8. Center Fixed Aircraft Reticle (Single miter-joined AA chevron + AA center dot)
             Color retCol = Theme == NavBallTheme.AvionicsMono ? VectorResources.Ok : VectorResources.Amber;
-            VectorRectGraphic.AddLine(vh, center + new Vector2(-18f, 0f), center + new Vector2(-6f, 0f), 2.3f, retCol);
-            VectorRectGraphic.AddLine(vh, center + new Vector2(-6f, 0f),  center + new Vector2(0f, -5f), 2.3f, retCol);
-            VectorRectGraphic.AddLine(vh, center + new Vector2(0f, -5f),  center + new Vector2(6f, 0f),  2.3f, retCol);
-            VectorRectGraphic.AddLine(vh, center + new Vector2(6f, 0f),   center + new Vector2(18f, 0f), 2.3f, retCol);
-            AddFilledCircle(vh, center, 2.1f, 10, retCol);
+            _curveScratch[0] = center + new Vector2(-18f, 0f);
+            _curveScratch[1] = center + new Vector2(-6f,  0f);
+            _curveScratch[2] = center + new Vector2(0f,  -5f);
+            _curveScratch[3] = center + new Vector2(6f,   0f);
+            _curveScratch[4] = center + new Vector2(18f,  0f);
+            VectorAA.AddPolyline(vh, _curveScratch, 5, 2.3f, retCol, aa, closed: false, featherEnds: true);
+            VectorAA.AddCircleFilled(vh, center, 2.1f, 16, retCol, aa);
         }
 
         private int ComputeFrontHorizonArc(Vector2 c, float r)
@@ -161,31 +178,35 @@ namespace VectorHUD.Rendering
             return count;
         }
 
-        private int DrawExactHemispheres(VertexHelper vh, Vector2 c, float r, Color skyCol, Color gndCol)
+        private int DrawExactHemispheres(VertexHelper vh, Vector2 c, float r, Color skyCol, Color gndCol, float aa)
         {
             float upDotNose = Vector3.Dot(Up, Nose);
 
             // Pure zenith or nadir edge cases (horizon sits entirely on rim)
             if (upDotNose >= 0.9995f)
             {
-                AddFilledCircle(vh, c, r, CircleSegs, skyCol);
+                VectorAA.AddCircleFilled(vh, c, r, CircleSegs, skyCol, aa);
                 return 0;
             }
             if (upDotNose <= -0.9995f)
             {
-                AddFilledCircle(vh, c, r, CircleSegs, gndCol);
+                VectorAA.AddCircleFilled(vh, c, r, CircleSegs, gndCol, aa);
                 return 0;
             }
 
-            // Always paint the full disk with the MINORITY (crescent) hemisphere color,
-            // then overlay the strictly CONVEX MAJORITY hemisphere via a fan from a guaranteed interior point!
+            // Always paint the solid interior disk (rIn) with the MINORITY hemisphere color,
+            // overlay the strictly CONVEX MAJORITY hemisphere fan (rIn), then emit two non-overlapping
+            // 180-deg AA outer feather fringes (rIn -> rOut) so the 360-deg silhouette is glass-smooth on ANY background!
             bool skyIsMajority = upDotNose >= 0f;
             Color minorityCol = skyIsMajority ? gndCol : skyCol;
             Color majorityCol = skyIsMajority ? skyCol : gndCol;
 
-            AddFilledCircle(vh, c, r, CircleSegs, minorityCol);
+            float rIn = Mathf.Max(4f, r - aa * 0.5f);
+            float rOut = r + aa * 0.5f;
 
-            int horCount = ComputeFrontHorizonArc(c, r);
+            AddSolidDisk(vh, c, rIn, CircleSegs, minorityCol);
+
+            int horCount = ComputeFrontHorizonArc(c, rIn);
             if (horCount < 2) return 0;
 
             int totalCount = horCount;
@@ -198,15 +219,14 @@ namespace VectorHUD.Rendering
             float dotMaj = Mathf.Cos(midCCW) * majPole.x + Mathf.Sin(midCCW) * majPole.y;
             float sweep = dotMaj >= 0f ? Mathf.PI : -Mathf.PI;
 
-            const int rimSteps = 36;
-            for (int i = 1; i < rimSteps; i++)
+            for (int i = 1; i < RimSteps; i++)
             {
-                float ang = aStart + sweep * (i / (float)rimSteps);
-                _polyScratch[totalCount++] = c + new Vector2(Mathf.Cos(ang) * r, Mathf.Sin(ang) * r);
+                float ang = aStart + sweep * (i / (float)RimSteps);
+                _polyScratch[totalCount++] = c + new Vector2(Mathf.Cos(ang) * rIn, Mathf.Sin(ang) * rIn);
             }
 
             // Guaranteed strictly interior fan pivot for any 3D rotation (even at exact pitch = 0 deg!)
-            Vector2 fanPivot = c + new Vector2(majPole.x, majPole.y) * (r * 0.35f);
+            Vector2 fanPivot = c + new Vector2(majPole.x, majPole.y) * (rIn * 0.35f);
 
             int baseIdx = vh.currentVertCount;
             Color32 c32 = majorityCol;
@@ -220,10 +240,36 @@ namespace VectorHUD.Rendering
                 vh.AddTriangle(baseIdx, baseIdx + 1 + i, baseIdx + 1 + next);
             }
 
+            // Non-overlapping 1px radial AA outer feather for each hemisphere semicircle (0.08px sagitta tuck)
+            float rFeatherIn = rIn - 0.08f;
+            AddRimFeatherArc(vh, c, rFeatherIn, rOut, aStart, sweep, RimSteps, majorityCol);
+            AddRimFeatherArc(vh, c, rFeatherIn, rOut, aStart + sweep, sweep, RimSteps, minorityCol);
+
             return horCount;
         }
 
-        private void DrawHorizonTicks(VertexHelper vh, Vector2 c, float r, Color horCol, Color northCol)
+        private static void AddRimFeatherArc(VertexHelper vh, Vector2 c, float rIn, float rOut, float startRad, float sweepRad, int segs, Color col)
+        {
+            Color32 cIn = col;
+            Color32 cOut = new Color32(cIn.r, cIn.g, cIn.b, 0);
+            int bi = vh.currentVertCount;
+            for (int i = 0; i <= segs; i++)
+            {
+                float a = startRad + sweepRad * (i / (float)segs);
+                float ca = Mathf.Cos(a), sa = Mathf.Sin(a);
+                vh.AddVert(new Vector3(c.x + ca * rIn,  c.y + sa * rIn,  0f), cIn,  Vector2.zero);
+                vh.AddVert(new Vector3(c.x + ca * rOut, c.y + sa * rOut, 0f), cOut, Vector2.zero);
+            }
+            for (int i = 0; i < segs; i++)
+            {
+                int i0 = bi + i * 2;
+                int j0 = i0 + 2;
+                vh.AddTriangle(i0, i0 + 1, j0 + 1);
+                vh.AddTriangle(i0, j0 + 1, j0);
+            }
+        }
+
+        private void DrawHorizonTicks(VertexHelper vh, Vector2 c, float r, Color horCol, Color northCol, float aa)
         {
             for (int lon = 0; lon < 360; lon += 15)
             {
@@ -235,63 +281,145 @@ namespace VectorHUD.Rendering
                 if (p0.z > 0.04f && p1.z > 0.04f)
                 {
                     Color col = isNorth ? northCol : (isCard ? horCol : new Color(horCol.r, horCol.g, horCol.b, 0.55f));
-                    VectorRectGraphic.AddLine(vh,
+                    VectorAA.AddLine(vh,
                         c + new Vector2(p0.x * r, p0.y * r),
                         c + new Vector2(p1.x * r, p1.y * r),
-                        isCard ? 1.6f : 1.0f, col);
+                        isCard ? 1.6f : 1.0f, col, aa);
                 }
             }
         }
 
-        private void DrawLatitudeRing(VertexHelper vh, Vector2 c, float r, float latDeg, Color col, float width)
+        private static Vector2 ToDisk(Vector2 c, float r, Vector3 p)
         {
-            const int segs = 72;
-            Vector3 prevP = ProjectWorld(SurfaceDir(latDeg, 0f));
-            for (int i = 1; i <= segs; i++)
+            Vector2 v = new Vector2(p.x, p.y);
+            if (v.sqrMagnitude > 1f) v.Normalize();
+            return c + v * r;
+        }
+
+        private void PushCurvePoint(ref int count, Vector2 pt, bool forceEndpoint = false)
+        {
+            if (count == 0)
             {
-                float lon = i * (360f / segs);
-                Vector3 curP = ProjectWorld(SurfaceDir(latDeg, lon));
-                DrawClippedSphericalSegment(vh, c, r, prevP, curP, col, width);
-                prevP = curP;
+                _curveScratch[count++] = pt;
+                return;
+            }
+            if ((pt - _curveScratch[count - 1]).sqrMagnitude >= 0.04f)
+            {
+                if (count < _curveScratch.Length)
+                    _curveScratch[count++] = pt;
+            }
+            else if (forceEndpoint)
+            {
+                _curveScratch[count - 1] = pt;
             }
         }
 
-        private void DrawMeridian(VertexHelper vh, Vector2 c, float r, float lonDeg, Color col, float width)
+        private void DrawLatitudeRing(VertexHelper vh, Vector2 c, float r, float latDeg, Color col, float width, float aa)
         {
-            const int segs = 36;
-            Vector3 prevP = ProjectWorld(SurfaceDir(-82f, lonDeg));
-            for (int i = 1; i <= segs; i++)
+            int firstBack = -1;
+            for (int i = 0; i < LatSegs; i++)
             {
-                float lat = Mathf.Lerp(-82f, 82f, i / (float)segs);
-                Vector3 curP = ProjectWorld(SurfaceDir(lat, lonDeg));
-                DrawClippedSphericalSegment(vh, c, r, prevP, curP, col, width);
-                prevP = curP;
+                Vector3 p = ProjectWorld(SurfaceDir(latDeg, i * (360f / LatSegs)));
+                _projScratch[i] = p;
+                if (firstBack < 0 && p.z <= 0f) firstBack = i;
             }
+
+            // Entire ring lies on the visible front hemisphere -> single seamless closed AA loop
+            if (firstBack < 0)
+            {
+                int count = 0;
+                for (int i = 0; i < LatSegs; i++)
+                    PushCurvePoint(ref count, ToDisk(c, r, _projScratch[i]));
+                if (count >= 3)
+                    VectorAA.AddPolyline(vh, _curveScratch, count, width, col, aa, closed: true, featherEnds: false);
+                return;
+            }
+
+            // Start from a back-hemisphere vertex so the visible arc is collected as ONE unbroken polyline
+            Vector3 prev = _projScratch[firstBack];
+            int runCount = 0;
+            for (int step = 1; step <= LatSegs; step++)
+            {
+                Vector3 cur = _projScratch[(firstBack + step) % LatSegs];
+                if (prev.z <= 0f && cur.z > 0f)
+                {
+                    float t = -prev.z / (cur.z - prev.z);
+                    runCount = 0;
+                    PushCurvePoint(ref runCount, ToDisk(c, r, Vector3.Lerp(prev, cur, t)));
+                    PushCurvePoint(ref runCount, ToDisk(c, r, cur));
+                }
+                else if (prev.z > 0f && cur.z > 0f)
+                {
+                    PushCurvePoint(ref runCount, ToDisk(c, r, cur));
+                }
+                else if (prev.z > 0f && cur.z <= 0f)
+                {
+                    float t = prev.z / (prev.z - cur.z);
+                    PushCurvePoint(ref runCount, ToDisk(c, r, Vector3.Lerp(prev, cur, t)), forceEndpoint: true);
+                    if (runCount >= 2)
+                        VectorAA.AddPolyline(vh, _curveScratch, runCount, width, col, aa, closed: false, featherEnds: false);
+                    runCount = 0;
+                }
+                prev = cur;
+            }
+
+            if (runCount >= 2)
+                VectorAA.AddPolyline(vh, _curveScratch, runCount, width, col, aa, closed: false, featherEnds: false);
         }
 
-        private static void DrawClippedSphericalSegment(VertexHelper vh, Vector2 c, float r, Vector3 a, Vector3 b, Color col, float width)
+        private void DrawMeridian(VertexHelper vh, Vector2 c, float r, float lonDeg, Color col, float width, float aa)
         {
-            if (a.z <= 0f && b.z <= 0f) return;
+            Vector3 prev = ProjectWorld(SurfaceDir(-82f, lonDeg));
+            int runCount = 0;
+            if (prev.z > 0f)
+                PushCurvePoint(ref runCount, ToDisk(c, r, prev));
 
-            if (a.z < 0f)
+            for (int i = 1; i <= MeridianSegs; i++)
             {
-                float t = -a.z / (b.z - a.z);
-                a = Vector3.Lerp(a, b, t);
-            }
-            else if (b.z < 0f)
-            {
-                float t = -b.z / (a.z - b.z);
-                b = Vector3.Lerp(b, a, t);
+                float lat = Mathf.Lerp(-82f, 82f, i / (float)MeridianSegs);
+                Vector3 cur = ProjectWorld(SurfaceDir(lat, lonDeg));
+
+                if (prev.z <= 0f && cur.z > 0f)
+                {
+                    float t = -prev.z / (cur.z - prev.z);
+                    runCount = 0;
+                    PushCurvePoint(ref runCount, ToDisk(c, r, Vector3.Lerp(prev, cur, t)));
+                    PushCurvePoint(ref runCount, ToDisk(c, r, cur));
+                }
+                else if (prev.z > 0f && cur.z > 0f)
+                {
+                    PushCurvePoint(ref runCount, ToDisk(c, r, cur));
+                }
+                else if (prev.z > 0f && cur.z <= 0f)
+                {
+                    float t = prev.z / (prev.z - cur.z);
+                    PushCurvePoint(ref runCount, ToDisk(c, r, Vector3.Lerp(prev, cur, t)), forceEndpoint: true);
+                    if (runCount >= 2)
+                        VectorAA.AddPolyline(vh, _curveScratch, runCount, width, col, aa, closed: false, featherEnds: true);
+                    runCount = 0;
+                }
+                prev = cur;
             }
 
-            Vector2 pa = new Vector2(a.x, a.y);
-            Vector2 pb = new Vector2(b.x, b.y);
-            if (pa.sqrMagnitude > 1f) pa.Normalize();
-            if (pb.sqrMagnitude > 1f) pb.Normalize();
-            VectorRectGraphic.AddLine(vh, c + pa * r, c + pb * r, width, col);
+            if (runCount >= 2)
+                VectorAA.AddPolyline(vh, _curveScratch, runCount, width, col, aa, closed: false, featherEnds: true);
         }
 
-        private void DrawMarker(VertexHelper vh, Vector2 c, float r, Vector3 worldDir, int kind, Color col, bool clampEdge)
+        private void DrawSteeringLeash(VertexHelper vh, Vector2 c, float r, Vector3 plannedDir, Vector3 correctedDir, float aa)
+        {
+            Vector3 p0 = ProjectWorld(plannedDir.normalized);
+            Vector3 p1 = ProjectWorld(correctedDir.normalized);
+            if (p0.z <= 0.05f || p1.z <= 0.05f) return;
+            float markerScale = r - 7f;
+            Vector2 m0 = c + new Vector2(p0.x * markerScale, p0.y * markerScale);
+            Vector2 m1 = c + new Vector2(p1.x * markerScale, p1.y * markerScale);
+            if ((m1 - m0).sqrMagnitude < 9f) return;
+            float fade = Mathf.Clamp01((Mathf.Min(p0.z, p1.z) - 0.05f) / 0.20f);
+            Color leashCol = new Color(VectorResources.Ok.r, VectorResources.Ok.g, VectorResources.Ok.b, 0.68f * fade);
+            VectorAA.AddLine(vh, m0, m1, 1.35f, leashCol, aa);
+        }
+
+        private void DrawMarker(VertexHelper vh, Vector2 c, float r, Vector3 worldDir, int kind, Color col, bool clampEdge, float aa)
         {
             Vector3 p = ProjectWorld(worldDir.normalized);
             if (p.z <= 0.05f)
@@ -302,12 +430,7 @@ namespace VectorHUD.Rendering
                 dir2.Normalize();
                 Vector2 tip = c + dir2 * (r - 3f);
                 Vector2 perp = new Vector2(-dir2.y, dir2.x);
-                int bi = vh.currentVertCount;
-                Color32 c32 = col;
-                vh.AddVert(tip, c32, Vector2.zero);
-                vh.AddVert(tip - dir2 * 7f + perp * 4f, c32, Vector2.zero);
-                vh.AddVert(tip - dir2 * 7f - perp * 4f, c32, Vector2.zero);
-                vh.AddTriangle(bi, bi + 1, bi + 2);
+                VectorAA.AddTriangleFilled(vh, tip, tip - dir2 * 7f + perp * 4f, tip - dir2 * 7f - perp * 4f, col, aa);
                 return;
             }
 
@@ -319,50 +442,71 @@ namespace VectorHUD.Rendering
             switch (kind)
             {
                 case 0: // Prograde
-                    AddCircleOutline(vh, m, 5.5f, 16, 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-9f, 0f), m + new Vector2(-5.5f, 0f), 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(5.5f, 0f), m + new Vector2(9f, 0f), 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(0f, 5.5f), m + new Vector2(0f, 9f), 1.8f, col);
-                    AddFilledCircle(vh, m, 1.4f, 8, col);
+                    VectorAA.AddCircleOutline(vh, m, 5.5f, 24, 1.8f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(-9f, 0f), m + new Vector2(-5.5f, 0f), 1.8f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(5.5f, 0f), m + new Vector2(9f, 0f), 1.8f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(0f, 5.5f), m + new Vector2(0f, 9f), 1.8f, col, aa);
+                    VectorAA.AddCircleFilled(vh, m, 1.5f, 14, col, aa);
                     break;
                 case 1: // Retrograde
-                    AddCircleOutline(vh, m, 5.5f, 16, 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-4f, -4f), m + new Vector2(4f, 4f), 1.6f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-4f, 4f), m + new Vector2(4f, -4f), 1.6f, col);
+                    VectorAA.AddCircleOutline(vh, m, 5.5f, 24, 1.8f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(-4f, -4f), m + new Vector2(4f, 4f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(-4f, 4f), m + new Vector2(4f, -4f), 1.6f, col, aa);
                     break;
-                case 2: // Normal+
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(0f, 6.5f), m + new Vector2(6f, -4.5f), 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(6f, -4.5f), m + new Vector2(-6f, -4.5f), 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-6f, -4.5f), m + new Vector2(0f, 6.5f), 1.8f, col);
+                case 2: // Normal+ (crisp closed miter-joined triangle)
+                    _curveScratch[0] = m + new Vector2(0f,   6.5f);
+                    _curveScratch[1] = m + new Vector2(6f,  -4.5f);
+                    _curveScratch[2] = m + new Vector2(-6f, -4.5f);
+                    VectorAA.AddPolyline(vh, _curveScratch, 3, 1.8f, col, aa, closed: true, featherEnds: false);
                     break;
-                case 3: // AntiNormal
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(0f, -6.5f), m + new Vector2(6f, 4.5f), 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(6f, 4.5f), m + new Vector2(-6f, 4.5f), 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-6f, 4.5f), m + new Vector2(0f, -6.5f), 1.8f, col);
+                case 3: // AntiNormal (crisp closed miter-joined triangle)
+                    _curveScratch[0] = m + new Vector2(0f,  -6.5f);
+                    _curveScratch[1] = m + new Vector2(6f,   4.5f);
+                    _curveScratch[2] = m + new Vector2(-6f,  4.5f);
+                    VectorAA.AddPolyline(vh, _curveScratch, 3, 1.8f, col, aa, closed: true, featherEnds: false);
                     break;
                 case 4: // Radial
-                    AddCircleOutline(vh, m, 5f, 16, 1.8f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(3.5f, 3.5f), m + new Vector2(7f, 7f), 1.6f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-3.5f, 3.5f), m + new Vector2(-7f, 7f), 1.6f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(3.5f, -3.5f), m + new Vector2(7f, -7f), 1.6f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-3.5f, -3.5f), m + new Vector2(-7f, -7f), 1.6f, col);
+                    VectorAA.AddCircleOutline(vh, m, 5f, 24, 1.8f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(3.5f, 3.5f), m + new Vector2(7f, 7f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(-3.5f, 3.5f), m + new Vector2(-7f, 7f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(3.5f, -3.5f), m + new Vector2(7f, -7f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(-3.5f, -3.5f), m + new Vector2(-7f, -7f), 1.6f, col, aa);
                     break;
                 case 5: // Target
-                    AddCircleOutline(vh, m, 5.5f, 16, 1.8f, col);
-                    AddFilledCircle(vh, m, 1.6f, 8, col);
+                    VectorAA.AddCircleOutline(vh, m, 5.5f, 24, 1.8f, col, aa);
+                    VectorAA.AddCircleFilled(vh, m, 1.6f, 14, col, aa);
                     break;
                 case 6: // Maneuver Node (amber 3-prong)
-                    AddCircleOutline(vh, m, 6f, 16, 1.9f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(0f, 3.5f), m + new Vector2(0f, 9.5f), 1.9f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-3f, -2f), m + new Vector2(-8f, -5.5f), 1.9f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(3f, -2f), m + new Vector2(8f, -5.5f), 1.9f, col);
+                    VectorAA.AddCircleOutline(vh, m, 6f, 24, 1.9f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(0f, 3.5f), m + new Vector2(0f, 9.5f), 1.9f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(-3f, -2f), m + new Vector2(-8f, -5.5f), 1.9f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(3f, -2f), m + new Vector2(8f, -5.5f), 1.9f, col, aa);
                     break;
                 case 7: // PLAN Ghost Target Reticle (cyan crosshair)
-                    AddCircleOutline(vh, m, 7.5f, 16, 1.6f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(-11f, 0f), m + new Vector2(-5.5f, 0f), 1.6f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(5.5f, 0f), m + new Vector2(11f, 0f), 1.6f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(0f, -11f), m + new Vector2(0f, -5.5f), 1.6f, col);
-                    VectorRectGraphic.AddLine(vh, m + new Vector2(0f, 5.5f), m + new Vector2(0f, 11f), 1.6f, col);
+                    VectorAA.AddCircleOutline(vh, m, 7.5f, 28, 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(-11f, 0f), m + new Vector2(-5.5f, 0f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(5.5f, 0f), m + new Vector2(11f, 0f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(0f, -11f), m + new Vector2(0f, -5.5f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(0f, 5.5f), m + new Vector2(0f, 11f), 1.6f, col, aa);
+                    break;
+                case 8: // Trajectories Planned Entry Reference (crisp hollow diamond)
+                    _curveScratch[0] = m + new Vector2(0f,   6.0f);
+                    _curveScratch[1] = m + new Vector2(6.0f, 0f);
+                    _curveScratch[2] = m + new Vector2(0f,  -6.0f);
+                    _curveScratch[3] = m + new Vector2(-6.0f, 0f);
+                    VectorAA.AddPolyline(vh, _curveScratch, 4, 1.5f, col, aa, closed: true, featherEnds: false);
+                    break;
+                case 9: // Trajectories Corrected Entry Guidance (emerald square bracket + center cross)
+                    _curveScratch[0] = m + new Vector2(-5.5f,  5.5f);
+                    _curveScratch[1] = m + new Vector2( 5.5f,  5.5f);
+                    _curveScratch[2] = m + new Vector2( 5.5f, -5.5f);
+                    _curveScratch[3] = m + new Vector2(-5.5f, -5.5f);
+                    VectorAA.AddPolyline(vh, _curveScratch, 4, 1.7f, col, aa, closed: true, featherEnds: false);
+                    VectorAA.AddLine(vh, m + new Vector2(-9f, 0f), m + new Vector2(-5.5f, 0f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(5.5f, 0f), m + new Vector2(9f, 0f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(0f, -9f), m + new Vector2(0f, -5.5f), 1.6f, col, aa);
+                    VectorAA.AddLine(vh, m + new Vector2(0f, 5.5f), m + new Vector2(0f, 9f), 1.6f, col, aa);
+                    VectorAA.AddCircleFilled(vh, m, 1.5f, 12, col, aa);
                     break;
             }
         }
@@ -403,7 +547,7 @@ namespace VectorHUD.Rendering
             }
         }
 
-        private static void AddFilledCircle(VertexHelper vh, Vector2 c, float r, int segs, Color col)
+        private static void AddSolidDisk(VertexHelper vh, Vector2 c, float r, int segs, Color col)
         {
             int bi = vh.currentVertCount;
             Color32 c32 = col;
@@ -415,28 +559,6 @@ namespace VectorHUD.Rendering
             }
             for (int i = 0; i < segs; i++)
                 vh.AddTriangle(bi, bi + 1 + i, bi + 1 + ((i + 1) % segs));
-        }
-
-        private static void AddCircleOutline(VertexHelper vh, Vector2 c, float r, int segs, float width, Color col)
-        {
-            float rIn = r - width * 0.5f;
-            float rOut = r + width * 0.5f;
-            int bi = vh.currentVertCount;
-            Color32 c32 = col;
-            for (int i = 0; i < segs; i++)
-            {
-                float a = i * (Mathf.PI * 2f / segs);
-                float ca = Mathf.Cos(a), sa = Mathf.Sin(a);
-                vh.AddVert(new Vector3(c.x + ca * rIn, c.y + sa * rIn, 0f), c32, Vector2.zero);
-                vh.AddVert(new Vector3(c.x + ca * rOut, c.y + sa * rOut, 0f), c32, Vector2.zero);
-            }
-            for (int i = 0; i < segs; i++)
-            {
-                int i0 = bi + i * 2;
-                int i1 = bi + ((i + 1) % segs) * 2;
-                vh.AddTriangle(i0, i0 + 1, i1 + 1);
-                vh.AddTriangle(i0, i1 + 1, i1);
-            }
         }
     }
 }

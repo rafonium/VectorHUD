@@ -389,6 +389,7 @@ namespace VectorHUD.Widgets
         {
             if (string.IsNullOrEmpty(name)) return "CMD";
             string u = name.ToUpperInvariant();
+            if (u.Contains("REENTRY") || u.Contains("TRAJECT")) return "REENTRY";
             if (u.Contains("ASCENT")) return "ASCENT";
             if (u.Contains("LANDING")) return "LAND";
             if (u.Contains("DOCKING")) return "DOCK";

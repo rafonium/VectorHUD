@@ -5,11 +5,12 @@ using UnityEngine.UI;
 namespace VectorHUD.Rendering
 {
     /// <summary>
-    /// Pure-vector MaskableGraphic rendering MechJeb2's EXACT Classic Ascent Path curve:
+    /// Pure-vector MaskableGraphic rendering MechJeb2's EXACT Classic Ascent Path curve
+    /// with continuous miter-joined analytical anti-aliasing:
     /// - Linear atmospheric density gradient matching MechJeb2's UpdateAtmoTexture (RSS-aware).
     /// - Equal-scale tangent integration matching MechJebModuleAscentClassicPathMenu.DrawnPath
     ///   across MechJeb2's canonical 4:1 downrange:altitude window (exact match at 23%, 36.4%, 65.9%, 100%).
-    /// - Amber turn-start inflection dot + optional live vessel altitude dot.
+    /// - AA amber turn-start inflection dot + optional AA live vessel altitude dot.
     /// Zero GC allocations per redraw.
     /// </summary>
     public sealed class VectorAscentCurveGraphic : MaskableGraphic
@@ -28,11 +29,14 @@ namespace VectorHUD.Rendering
         private static readonly Color GridLine    = new Color(1.00f, 1.00f, 1.00f, 0.06f);
         private static readonly Color AtmoLineCol = new Color(0.55f, 0.75f, 0.96f, 0.28f);
 
+        private readonly Vector2[] _curveScratch = new Vector2[512];
+
         protected override void OnPopulateMesh(VertexHelper vh)
         {
             vh.Clear();
             Rect r = GetPixelAdjustedRect();
             if (r.width <= 4f || r.height <= 4f) return;
+            float aa = VectorAA.GetAaWidth(this);
 
             // Background well
             VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMax, BgDark);
@@ -74,6 +78,10 @@ namespace VectorHUD.Rendering
             double downrange = 0.0;
 
             Vector2 prev = new Vector2(r.xMin + padX, r.yMin + padY);
+            Vector2 lastSample = prev;
+            _curveScratch[0] = prev;
+            int ptCount = 1;
+
             Vector2 liveDot = Vector2.zero;
             bool hasLiveDot = false;
 
@@ -102,10 +110,11 @@ namespace VectorHUD.Rendering
                 float px = r.xMin + padX + (float)(downrange / maxDownrange) * plotW;
                 float py = r.yMin + padY + (float)(Math.Min(endKm, alt) / endKm) * plotH;
                 Vector2 next = new Vector2(Mathf.Min(r.xMax - padX, px), Mathf.Min(r.yMax - padY, py));
+                lastSample = next;
 
-                if ((next - prev).sqrMagnitude >= 1.5f)
+                if ((next - prev).sqrMagnitude >= 2.25f && ptCount < _curveScratch.Length - 1)
                 {
-                    VectorRectGraphic.AddLine(vh, prev, next, 1.8f, VectorResources.Accent);
+                    _curveScratch[ptCount++] = next;
                     prev = next;
                 }
 
@@ -116,14 +125,20 @@ namespace VectorHUD.Rendering
                 }
             }
 
-            // Amber turn-start inflection dot
-            float sy = r.yMin + padY + (float)(startKm / endKm) * plotH;
-            VectorRectGraphic.AddQuad(vh, r.xMin + padX - 2.5f, sy - 2.5f, r.xMin + padX + 2.5f, sy + 2.5f, VectorResources.Amber);
+            if ((lastSample - _curveScratch[ptCount - 1]).sqrMagnitude >= 0.25f && ptCount < _curveScratch.Length)
+                _curveScratch[ptCount++] = lastSample;
 
-            // Live vessel position marker on the trajectory curve while ascending
+            if (ptCount >= 2)
+                VectorAA.AddPolyline(vh, _curveScratch, ptCount, 1.9f, VectorResources.Accent, aa, closed: false, featherEnds: true);
+
+            // AA amber turn-start inflection dot
+            float sy = r.yMin + padY + (float)(startKm / endKm) * plotH;
+            VectorAA.AddCircleFilled(vh, new Vector2(r.xMin + padX, sy), 2.7f, 16, VectorResources.Amber, aa);
+
+            // AA green live vessel position marker on the trajectory curve while ascending
             if (hasLiveDot)
             {
-                VectorRectGraphic.AddQuad(vh, liveDot.x - 2.6f, liveDot.y - 2.6f, liveDot.x + 2.6f, liveDot.y + 2.6f, VectorResources.Ok);
+                VectorAA.AddCircleFilled(vh, liveDot, 2.9f, 16, VectorResources.Ok, aa);
             }
 
             // Crisp 1px outer frame border

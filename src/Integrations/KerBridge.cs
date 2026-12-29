@@ -47,15 +47,26 @@ namespace VectorHUD.Integrations
             // SRF
             new TelemetryFieldDef { Id = "mach",    Category = "srf", ShortLabel = "MACH",   DisplayName = "Mach Number",       RequiresKer = false },
             new TelemetryFieldDef { Id = "dynq",    Category = "srf", ShortLabel = "Q",      DisplayName = "Dynamic Pressure",  RequiresKer = false },
+            new TelemetryFieldDef { Id = "ias",     Category = "srf", ShortLabel = "IAS",    DisplayName = "Indicated Airspd",  RequiresKer = false },
+            new TelemetryFieldDef { Id = "eas",     Category = "srf", ShortLabel = "EAS",    DisplayName = "Equiv. Airspeed",   RequiresKer = false },
             new TelemetryFieldDef { Id = "atmeff",  Category = "srf", ShortLabel = "A-EFF",  DisplayName = "Atmo Efficiency",   RequiresKer = true  },
             new TelemetryFieldDef { Id = "hspd",    Category = "srf", ShortLabel = "H-SPD",  DisplayName = "Horizontal Speed",  RequiresKer = false },
             new TelemetryFieldDef { Id = "terr",    Category = "srf", ShortLabel = "TERR",   DisplayName = "Terrain Elev.",     RequiresKer = false },
-            new TelemetryFieldDef { Id = "impt",    Category = "srf", ShortLabel = "IMP T",  DisplayName = "Impact Time",       RequiresKer = true  },
+            new TelemetryFieldDef { Id = "impt",    Category = "srf", ShortLabel = "IMP T",  DisplayName = "Impact Time",       RequiresKer = false },
+            new TelemetryFieldDef { Id = "trjdist", Category = "srf", ShortLabel = "T-ERR",  DisplayName = "Target Distance",   RequiresKer = false },
+            new TelemetryFieldDef { Id = "trjmaxg", Category = "srf", ShortLabel = "MAX G",  DisplayName = "Predicted Peak G",  RequiresKer = false },
+            new TelemetryFieldDef { Id = "trjvimp", Category = "srf", ShortLabel = "IMP V",  DisplayName = "Impact Speed",      RequiresKer = false },
             new TelemetryFieldDef { Id = "biome",   Category = "srf", ShortLabel = "BIOME",  DisplayName = "Current Biome",     RequiresKer = false },
 
             // VSL
             new TelemetryFieldDef { Id = "aoa",     Category = "vsl", ShortLabel = "AoA",    DisplayName = "Angle of Attack",   RequiresKer = false },
-            new TelemetryFieldDef { Id = "slip",    Category = "vsl", ShortLabel = "SLIP",   DisplayName = "Sideslip Angle",    RequiresKer = true  },
+            new TelemetryFieldDef { Id = "slip",    Category = "vsl", ShortLabel = "SLIP",   DisplayName = "Sideslip Angle",    RequiresKer = false },
+            new TelemetryFieldDef { Id = "farld",   Category = "vsl", ShortLabel = "L/D",    DisplayName = "FAR Lift/Drag",     RequiresKer = false },
+            new TelemetryFieldDef { Id = "farcl",   Category = "vsl", ShortLabel = "CL",     DisplayName = "FAR Lift Coeff",    RequiresKer = false },
+            new TelemetryFieldDef { Id = "farcd",   Category = "vsl", ShortLabel = "CD",     DisplayName = "FAR Drag Coeff",    RequiresKer = false },
+            new TelemetryFieldDef { Id = "stall",   Category = "vsl", ShortLabel = "STALL",  DisplayName = "FAR Stall %",       RequiresKer = false },
+            new TelemetryFieldDef { Id = "bcoef",   Category = "vsl", ShortLabel = "B-COEF", DisplayName = "Ballistic Coeff",   RequiresKer = false },
+            new TelemetryFieldDef { Id = "tvel",    Category = "vsl", ShortLabel = "V-TRM",  DisplayName = "Terminal Velocity", RequiresKer = false },
             new TelemetryFieldDef { Id = "mass",    Category = "vsl", ShortLabel = "MASS",   DisplayName = "Vessel Mass",       RequiresKer = false },
             new TelemetryFieldDef { Id = "twr",     Category = "vsl", ShortLabel = "TWR",    DisplayName = "Stage TWR",         RequiresKer = false },
             new TelemetryFieldDef { Id = "ec",      Category = "vsl", ShortLabel = "EC",     DisplayName = "Electric Charge",   RequiresKer = false },
@@ -90,6 +101,8 @@ namespace VectorHUD.Integrations
         private PropertyInfo _pAttAoa, _pAttSlip;
 
         private SystemHeatBridge _shBridge;
+        private FarBridge _farBridge;
+        private TrajectoriesBridge _trjBridge;
 
         static KerBridge()
         {
@@ -102,9 +115,11 @@ namespace VectorHUD.Integrations
             return _byId.TryGetValue(id ?? "", out var def) ? def : Catalog[0];
         }
 
-        public KerBridge(SystemHeatBridge shBridge)
+        public KerBridge(SystemHeatBridge shBridge, FarBridge farBridge = null, TrajectoriesBridge trjBridge = null)
         {
             _shBridge = shBridge;
+            _farBridge = farBridge;
+            _trjBridge = trjBridge;
             ResolveKerOnce();
         }
 
@@ -275,10 +290,28 @@ namespace VectorHUD.Integrations
                     if (v.mach >= 5.0) col = VectorResources.Amber;
                     break;
                 case "dynq":
-                    if (v == null) { fmt.Append("--"); break; }
-                    fmt.AppendFixed(v.dynamicPressurekPa, 1); fmt.Append(" kPa");
-                    if (v.dynamicPressurekPa >= 40.0) col = VectorResources.Danger;
-                    else if (v.dynamicPressurekPa >= 25.0) col = VectorResources.Amber;
+                    if (_farBridge != null && _farBridge.IsInstalled && _farBridge.HasValidData)
+                    {
+                        double fq = _farBridge.DynPresKPa;
+                        fmt.AppendFixed(fq, 1); fmt.Append(" kPa");
+                        if (fq >= 40.0) col = VectorResources.Danger;
+                        else if (fq >= 25.0) col = VectorResources.Amber;
+                    }
+                    else if (v != null)
+                    {
+                        fmt.AppendFixed(v.dynamicPressurekPa, 1); fmt.Append(" kPa");
+                        if (v.dynamicPressurekPa >= 40.0) col = VectorResources.Danger;
+                        else if (v.dynamicPressurekPa >= 25.0) col = VectorResources.Amber;
+                    }
+                    else fmt.Append("--");
+                    break;
+                case "ias":
+                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_farBridge.IAS, 1, true); fmt.Append(" m/s");
+                    break;
+                case "eas":
+                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_farBridge.EAS, 1, true); fmt.Append(" m/s");
                     break;
                 case "atmeff":
                     if (!TryReadKerDouble(_pAtmEff, out double eff)) { fmt.Append("--"); break; }
@@ -293,9 +326,35 @@ namespace VectorHUD.Integrations
                     fmt.FormatDistance(v.terrainAltitude, false);
                     break;
                 case "impt":
-                    if (!TryReadKerDouble(_pImpTime, out double it) || it <= 0.0) { fmt.Append("--"); break; }
-                    fmt.FormatDurationCompact(it);
-                    if (it < 60.0) col = VectorResources.Amber;
+                    if (_trjBridge != null && _trjBridge.IsInstalled && _trjBridge.HasImpact)
+                    {
+                        fmt.FormatDurationCompact(_trjBridge.TimeTillImpact);
+                        if (_trjBridge.TimeTillImpact < 60.0) col = VectorResources.Amber;
+                    }
+                    else if (TryReadKerDouble(_pImpTime, out double it) && it > 0.0)
+                    {
+                        fmt.FormatDurationCompact(it);
+                        if (it < 60.0) col = VectorResources.Amber;
+                    }
+                    else fmt.Append("--");
+                    break;
+                case "trjdist":
+                    if (_trjBridge == null || !_trjBridge.IsInstalled || !_trjBridge.HasTarget || !_trjBridge.HasImpact) { fmt.Append("--"); break; }
+                    fmt.FormatDistance(_trjBridge.TargetDistMeters, false);
+                    if (_trjBridge.TargetDistMeters < 1000.0) col = VectorResources.Ok;
+                    else if (_trjBridge.TargetDistMeters < 10000.0) col = VectorResources.Amber;
+                    break;
+                case "trjmaxg":
+                    if (_trjBridge == null || !_trjBridge.IsInstalled || !_trjBridge.HasImpact) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_trjBridge.MaxGForce, 1); fmt.Append(" G");
+                    if (_trjBridge.MaxGForce > 6f) col = VectorResources.Danger;
+                    else if (_trjBridge.MaxGForce > 3.5f) col = VectorResources.Amber;
+                    else col = VectorResources.Ok;
+                    break;
+                case "trjvimp":
+                    if (_trjBridge == null || !_trjBridge.IsInstalled || !_trjBridge.HasImpact) { fmt.Append("--"); break; }
+                    double vImp = Math.Sqrt(_trjBridge.ImpactVertSpd * _trjBridge.ImpactVertSpd + _trjBridge.ImpactHorizSpd * _trjBridge.ImpactHorizSpd);
+                    fmt.AppendFixed(vImp, 1); fmt.Append(" m/s");
                     break;
                 case "biome":
                     if (v == null || body == null) { fmt.Append("--"); break; }
@@ -303,7 +362,13 @@ namespace VectorHUD.Integrations
                     break;
 
                 case "aoa":
-                    if (TryReadKerDouble(_pAttAoa, out double aoa))
+                    if (_farBridge != null && _farBridge.IsInstalled && _farBridge.HasValidData && _farBridge.DynPresKPa > 0.005)
+                    {
+                        double faoa = _farBridge.AoA;
+                        fmt.AppendFixed(faoa, 1, false, true); fmt.Append('°');
+                        col = Math.Abs(faoa) > 20.0 ? VectorResources.Danger : (Math.Abs(faoa) > 12.0 ? VectorResources.Amber : VectorResources.Ok);
+                    }
+                    else if (TryReadKerDouble(_pAttAoa, out double aoa))
                     {
                         fmt.AppendFixed(aoa, 1, false, true); fmt.Append('°');
                         col = Math.Abs(aoa) > 15.0 ? VectorResources.Amber : VectorResources.Ok;
@@ -316,8 +381,45 @@ namespace VectorHUD.Integrations
                     else fmt.Append("--");
                     break;
                 case "slip":
-                    if (!TryReadKerDouble(_pAttSlip, out double sl)) { fmt.Append("--"); break; }
-                    fmt.AppendFixed(sl, 1, false, true); fmt.Append('°');
+                    if (_farBridge != null && _farBridge.IsInstalled && _farBridge.HasValidData && _farBridge.DynPresKPa > 0.005)
+                    {
+                        double fsl = _farBridge.Sideslip;
+                        fmt.AppendFixed(fsl, 1, false, true); fmt.Append('°');
+                        if (Math.Abs(fsl) > 10.0) col = VectorResources.Amber;
+                    }
+                    else if (TryReadKerDouble(_pAttSlip, out double sl))
+                    {
+                        fmt.AppendFixed(sl, 1, false, true); fmt.Append('°');
+                    }
+                    else fmt.Append("--");
+                    break;
+                case "farld":
+                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.DynPresKPa <= 0.005) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_farBridge.LiftToDrag, 2);
+                    break;
+                case "farcl":
+                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.DynPresKPa <= 0.005) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_farBridge.Cl, 3);
+                    break;
+                case "farcd":
+                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.DynPresKPa <= 0.005) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_farBridge.Cd, 3);
+                    break;
+                case "stall":
+                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData) { fmt.Append("--"); break; }
+                    double sp = _farBridge.StallFrac * 100.0;
+                    fmt.AppendFixed(sp, 0); fmt.Append('%');
+                    if (sp >= 50.0) col = VectorResources.Danger;
+                    else if (sp >= 5.0) col = VectorResources.Amber;
+                    else col = VectorResources.Ok;
+                    break;
+                case "bcoef":
+                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.BallisticCoeff <= 0.01) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_farBridge.BallisticCoeff, 0, true);
+                    break;
+                case "tvel":
+                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.TermVel <= 0.01) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_farBridge.TermVel, 1, true); fmt.Append(" m/s");
                     break;
                 case "mass":
                     if (v == null) { fmt.Append("--"); break; }

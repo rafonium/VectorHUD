@@ -2,6 +2,7 @@ using System;
 using TMPro;
 using UnityEngine;
 using VectorHUD.Core;
+using VectorHUD.Integrations;
 using VectorHUD.Rendering;
 using VectorHUD.Windowing;
 
@@ -18,7 +19,9 @@ namespace VectorHUD.Widgets
     {
         public WidgetFrame Frame { get; }
 
+        private readonly TrajectoriesBridge _trj;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(32);
+        private Action _onOpenPlanner;
 
         private VectorRectGraphic _metBg, _pauseBg, _wingBtnBg, _modeBg, _killBg;
         private TextMeshProUGUI _metLbl, _clockLbl, _pauseLbl, _wingBtnLbl, _modeLbl, _rateLbl;
@@ -27,21 +30,25 @@ namespace VectorHUD.Widgets
         private readonly VectorRectGraphic[] _pipBgs = new VectorRectGraphic[MaxPips];
         private readonly GameObject[] _pipObjs = new GameObject[MaxPips];
 
-        private VectorRectGraphic _warpNodeBg;
-        private TextMeshProUGUI _warpNodeLbl;
+        private VectorRectGraphic _warpNodeBg, _warpEntryBg;
+        private TextMeshProUGUI _warpNodeLbl, _warpEntryLbl, _warpEntrySubLbl;
 
         private bool _showUt;
         private int _lastPipCount = -1;
         private float _nextPoll;
 
-        public TimeWarpWidget(Transform canvasRoot)
+        public TimeWarpWidget(Transform canvasRoot, TrajectoriesBridge trj = null)
         {
-            Frame = WidgetFrame.Create("timewarp", canvasRoot, 284f, 58f, 156f);
+            _trj = trj;
+            bool hasTrj = trj != null && trj.IsInstalled;
+            Frame = WidgetFrame.Create("timewarp", canvasRoot, 284f, 58f, hasTrj ? 212f : 156f);
             BuildCore();
-            BuildQuickWarpWing();
+            BuildQuickWarpWing(hasTrj);
             Frame.OnWingSideChanged += ApplySideLayout;
             ApplySideLayout(Frame.IsWingFlippedLeft);
         }
+
+        public void BindPlannerAction(Action onOpenPlanner) => _onOpenPlanner = onOpenPlanner;
 
         private void BuildCore()
         {
@@ -93,7 +100,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_rateLbl.rectTransform, 224f, 34f, 54f, 18f);
         }
 
-        private void BuildQuickWarpWing()
+        private void BuildQuickWarpWing(bool hasTrj)
         {
             Transform w = Frame.WingRect;
 
@@ -108,6 +115,30 @@ namespace VectorHUD.Widgets
 
             VectorResources.CreateButton("WarpDawn", w, "DAWN", 7.5f, WarpToDawn, out var dnBg, out _);
             VectorResources.SetTopLeft(dnBg.rectTransform, 80f, 31f, 70f, 21f);
+
+            if (hasTrj)
+            {
+                VectorResources.CreateButton("WarpEntry", w, "ENTRY", 7.6f, WarpToEntry, out _warpEntryBg, out _warpEntryLbl);
+                VectorResources.SetTopLeft(_warpEntryBg.rectTransform, 154f, 6f, 52f, 46f);
+                VectorResources.Stretch(_warpEntryLbl.rectTransform, 1f, 6f, 1f, 18f);
+
+                _warpEntrySubLbl = VectorResources.CreateText("EntrySub", _warpEntryBg.transform, "--", 6.8f, VectorResources.FgDim, TextAlignmentOptions.Center, FontStyles.Bold);
+                VectorResources.SetTopLeft(_warpEntrySubLbl.rectTransform, 1f, 26f, 50f, 14f);
+            }
+        }
+
+        private void WarpToEntry()
+        {
+            if (TimeWarp.fetch == null || _trj == null || !_trj.IsInstalled) return;
+            double now = Planetarium.GetUniversalTime();
+            if (_trj.HasAtmoEntry && _trj.AtmoEntryUT > now + 10.0)
+            {
+                TimeWarp.fetch.WarpTo(Math.Max(now, _trj.AtmoEntryUT - 60.0));
+            }
+            else if (_trj.HasImpact && _trj.TimeTillImpact > 65.0)
+            {
+                TimeWarp.fetch.WarpTo(now + _trj.TimeTillImpact - 60.0);
+            }
         }
 
         private void ToggleMetUt()
@@ -116,10 +147,12 @@ namespace VectorHUD.Widgets
             _metLbl.text = _showUt ? "UT" : "MET";
         }
 
-        private static void TogglePause()
+        private void TogglePause()
         {
             if (HighLogic.LoadedSceneIsFlight)
                 FlightDriver.SetPause(!FlightDriver.Pause);
+            else
+                _onOpenPlanner?.Invoke();
         }
 
         private void ToggleQuickWarp()
@@ -237,13 +270,31 @@ namespace VectorHUD.Widgets
             _fmt.Commit(_clockLbl);
             _metLbl.text = useUt ? "UT" : "MET";
 
-            bool paused = HighLogic.LoadedSceneIsFlight && FlightDriver.Pause;
-            _pauseBg.Glyph = paused ? VectorGlyphType.Play : VectorGlyphType.Pause;
-            _pauseBg.GlyphColor = paused ? VectorResources.Amber : VectorResources.Fg2;
-            VectorResources.SetButtonStyle(_pauseBg, _pauseLbl,
-                paused ? VectorResources.AmberFill : VectorResources.Surface1,
-                paused ? VectorResources.Amber : VectorResources.Line,
-                paused ? VectorResources.Amber : VectorResources.Fg2);
+            if (isTrackingStation && _onOpenPlanner != null)
+            {
+                // Tracking Station cannot pause flight — reuse slot as amber Transfer Window Planner trigger!
+                if (_pauseBg.Glyph != VectorGlyphType.ManeuverNode)
+                {
+                    _pauseBg.Glyph = VectorGlyphType.ManeuverNode;
+                    _pauseBg.SetVerticesDirty();
+                }
+                VectorResources.SetIconButtonStyle(_pauseBg, _pauseLbl, VectorResources.Surface1,
+                    new Color(0.961f, 0.620f, 0.043f, 0.50f), VectorResources.Amber);
+            }
+            else
+            {
+                bool paused = HighLogic.LoadedSceneIsFlight && FlightDriver.Pause;
+                VectorGlyphType wantGlyph = paused ? VectorGlyphType.Play : VectorGlyphType.Pause;
+                if (_pauseBg.Glyph != wantGlyph)
+                {
+                    _pauseBg.Glyph = wantGlyph;
+                    _pauseBg.SetVerticesDirty();
+                }
+                VectorResources.SetIconButtonStyle(_pauseBg, _pauseLbl,
+                    paused ? VectorResources.AmberFill : VectorResources.Surface1,
+                    paused ? VectorResources.Amber : VectorResources.Line,
+                    paused ? VectorResources.Amber : VectorResources.Fg2);
+            }
 
             if (TimeWarp.fetch == null) return;
 
@@ -278,11 +329,16 @@ namespace VectorHUD.Widgets
                 _pipBgs[i].SetVerticesDirty();
             }
 
-            _modeLbl.text = paused ? "PAUS" : (isPhys ? "PHYS" : "RAIL");
-            Color modeCol = paused ? VectorResources.Amber : (isPhys ? VectorResources.Amber : (curIdx > 0 ? VectorResources.Ok : VectorResources.FgMuted));
+            bool pausedMode = HighLogic.LoadedSceneIsFlight && FlightDriver.Pause;
+            _modeLbl.text = pausedMode ? "PAUS" : (isPhys ? "PHYS" : "RAIL");
+            Color modeCol = pausedMode ? VectorResources.Amber : (isPhys ? VectorResources.Amber : (curIdx > 0 ? VectorResources.Ok : VectorResources.FgMuted));
             _modeLbl.color = modeCol;
-            _modeBg.BorderColor = curIdx > 0 || paused ? modeCol : VectorResources.Line;
-            _modeBg.SetVerticesDirty();
+            Color modeBorder = curIdx > 0 || pausedMode ? modeCol : VectorResources.Line;
+            if (_modeBg.BorderColor != modeBorder)
+            {
+                _modeBg.BorderColor = modeBorder;
+                _modeBg.SetVerticesDirty();
+            }
 
             _fmt.Clear();
             if (rate >= 100000f) { _fmt.AppendFixed(rate / 1000.0, 0); _fmt.Append("k×"); }
@@ -297,6 +353,38 @@ namespace VectorHUD.Widgets
                     hasNode ? VectorResources.AmberFill : VectorResources.WellBg,
                     hasNode ? VectorResources.Amber : VectorResources.LineSoft,
                     hasNode ? VectorResources.Amber : VectorResources.FgDim);
+
+                if (_warpEntryBg != null && _trj != null)
+                {
+                    double now = Planetarium.GetUniversalTime();
+                    bool hasEntry = !isTrackingStation && _trj.HasAtmoEntry && _trj.AtmoEntryUT > now + 10.0;
+                    bool hasVacImp = !hasEntry && !isTrackingStation && _trj.HasImpact && _trj.TimeTillImpact > 65.0;
+                    bool active = hasEntry || hasVacImp;
+
+                    _warpEntryLbl.text = hasVacImp ? "IMP" : "ENTRY";
+                    VectorResources.SetButtonStyle(_warpEntryBg, _warpEntryLbl,
+                        active ? VectorResources.AmberFill : VectorResources.WellBg,
+                        active ? VectorResources.Amber : VectorResources.LineSoft,
+                        active ? VectorResources.Amber : VectorResources.FgDim);
+
+                    if (hasEntry)
+                    {
+                        _fmt.FormatDurationCompact(_trj.AtmoEntryUT - now);
+                        _fmt.Commit(_warpEntrySubLbl);
+                        _warpEntrySubLbl.color = VectorResources.Fg2;
+                    }
+                    else if (hasVacImp)
+                    {
+                        _fmt.FormatDurationCompact(_trj.TimeTillImpact);
+                        _fmt.Commit(_warpEntrySubLbl);
+                        _warpEntrySubLbl.color = VectorResources.Fg2;
+                    }
+                    else
+                    {
+                        _warpEntrySubLbl.text = (!isTrackingStation && _trj.HasAtmoEntry) ? "IN" : "--";
+                        _warpEntrySubLbl.color = (!isTrackingStation && _trj.HasAtmoEntry) ? VectorResources.Ok : VectorResources.FgDim;
+                    }
+                }
             }
         }
     }

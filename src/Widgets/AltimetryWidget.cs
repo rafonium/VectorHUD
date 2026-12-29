@@ -22,6 +22,8 @@ namespace VectorHUD.Widgets
 
         private readonly VectorHudSettings _cfg;
         private readonly KerBridge _ker;
+        private readonly FarBridge _far;
+        private readonly TrajectoriesBridge _trj;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(48);
 
         private VectorRectGraphic _aslBg, _aglBg, _extBtnBg, _vsiBar;
@@ -34,6 +36,16 @@ namespace VectorHUD.Widgets
         private readonly TextMeshProUGUI[] _pVals = new TextMeshProUGUI[10];
         private readonly TextMeshProUGUI[] _eKeys = new TextMeshProUGUI[5];
         private readonly TextMeshProUGUI[] _eVals = new TextMeshProUGUI[5];
+
+        // Context Auto-Hide Reentry Mini-Bar (anchored cleanly under core -> 0px shift, hidden in stable orbit!)
+        private VectorRectGraphic _reentryBarBg, _reentryDot, _reentryGuidBg, _reentryTrjBg;
+        private TextMeshProUGUI _reentryImpLbl, _reentryPeakLbl, _reentryErrLbl, _reentryGuidLbl, _reentryTrjLbl;
+        private Func<bool> _isReentryPopupOpen;
+        private Action _onOpenReentryPopup;
+        private Func<bool> _getTrjGuidActive;
+        private Func<bool> _getCanTrjGuid;
+        private Action _onToggleTrjGuid;
+        private float _boxOpacity = 1f;
 
         // Customizer Popup
         private PopupFrame _cfgPopup;
@@ -48,12 +60,15 @@ namespace VectorHUD.Widgets
         private string _activeCat = "orb";
         private float _nextUpdateTime;
 
-        public AltimetryWidget(Transform canvasRoot, VectorHudSettings cfg, KerBridge ker)
+        public AltimetryWidget(Transform canvasRoot, VectorHudSettings cfg, KerBridge ker, FarBridge far = null, TrajectoriesBridge trj = null)
         {
             _cfg = cfg;
             _ker = ker;
+            _far = far;
+            _trj = trj;
             Frame = WidgetFrame.Create("altimetry", canvasRoot, 352f, 94f, 164f);
             BuildCore();
+            BuildReentryMiniBar();
             BuildExtendedWing();
             BuildCustomizerPopup(canvasRoot);
             SyncSlotLabels();
@@ -149,6 +164,67 @@ namespace VectorHUD.Widgets
 
             VectorResources.CreateButton("ExtToggle", root, "›", 10f, ToggleExtendedWing, out _extBtnBg, out _extBtnLbl);
             VectorResources.SetTopLeft(_extBtnBg.rectTransform, 333f, 6f, 14f, 82f);
+        }
+
+        public void BindReentryActions(
+            Func<bool> isPopupOpen, Action onOpenPopup,
+            Func<bool> isTrjGuidActive, Func<bool> canTrjGuid, Action onToggleTrjGuid)
+        {
+            _isReentryPopupOpen = isPopupOpen;
+            _onOpenReentryPopup = onOpenPopup;
+            _getTrjGuidActive = isTrjGuidActive;
+            _getCanTrjGuid = canTrjGuid;
+            _onToggleTrjGuid = onToggleTrjGuid;
+        }
+
+        public void SetBoxOpacity(float opacity)
+        {
+            _boxOpacity = Mathf.Clamp01(opacity);
+            if (_reentryBarBg == null) return;
+            Color fill = new Color(VectorResources.PanelBg.r, VectorResources.PanelBg.g, VectorResources.PanelBg.b, VectorResources.PanelBg.a * _boxOpacity);
+            Color border = _boxOpacity <= 0.01f
+                ? Color.clear
+                : new Color(VectorResources.Amber.r, VectorResources.Amber.g, VectorResources.Amber.b, 0.55f * Mathf.Lerp(0.35f, 1f, _boxOpacity));
+            if (_reentryBarBg.FillColor != fill || _reentryBarBg.BorderColor != border)
+            {
+                _reentryBarBg.FillColor = fill;
+                _reentryBarBg.BorderColor = border;
+                _reentryBarBg.SetVerticesDirty();
+            }
+        }
+
+        private void BuildReentryMiniBar()
+        {
+            // Anchored directly below Altimetry core (0px core shift, 0px dead space when hidden!)
+            _reentryBarBg = VectorResources.CreatePanel("ReentryMiniBar", Frame.transform,
+                VectorResources.PanelBg, new Color(VectorResources.Amber.r, VectorResources.Amber.g, VectorResources.Amber.b, 0.55f), 1f, true);
+            RectTransform rt = _reentryBarBg.rectTransform;
+            rt.anchorMin = new Vector2(0f, 0f);
+            rt.anchorMax = new Vector2(1f, 0f);
+            rt.pivot = new Vector2(0.5f, 1f);
+            rt.anchoredPosition = new Vector2(0f, -2f);
+            rt.sizeDelta = new Vector2(0f, 20f);
+
+            _reentryDot = VectorResources.CreatePanel("RDot", _reentryBarBg.transform, VectorResources.Amber, Color.clear, 0f);
+            VectorResources.SetTopLeft(_reentryDot.rectTransform, 6f, 7f, 6f, 6f);
+
+            _reentryImpLbl = VectorResources.CreateText("RImp", _reentryBarBg.transform, "IMP --", 7.8f, VectorResources.Fg, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            VectorResources.SetTopLeft(_reentryImpLbl.rectTransform, 16f, 2f, 72f, 16f);
+
+            _reentryPeakLbl = VectorResources.CreateText("RPeak", _reentryBarBg.transform, "0.0G", 7.8f, VectorResources.Amber, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            VectorResources.SetTopLeft(_reentryPeakLbl.rectTransform, 92f, 2f, 48f, 16f);
+
+            _reentryErrLbl = VectorResources.CreateText("RErr", _reentryBarBg.transform, "", 7.8f, VectorResources.Ok, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+            VectorResources.SetTopLeft(_reentryErrLbl.rectTransform, 144f, 2f, 114f, 16f);
+
+            VectorResources.CreateButton("RGuid", _reentryBarBg.transform, "GUID", 7.0f, () => _onToggleTrjGuid?.Invoke(), out _reentryGuidBg, out _reentryGuidLbl);
+            VectorResources.SetTopLeft(_reentryGuidBg.rectTransform, 264f, 3f, 42f, 14f);
+
+            VectorResources.CreateButton("RTrj", _reentryBarBg.transform, "TRJ", 7.0f, () => _onOpenReentryPopup?.Invoke(), out _reentryTrjBg, out _reentryTrjLbl);
+            VectorResources.SetButtonStyle(_reentryTrjBg, _reentryTrjLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
+            VectorResources.SetTopLeft(_reentryTrjBg.rectTransform, 310f, 3f, 36f, 14f);
+
+            _reentryBarBg.gameObject.SetActive(false);
         }
 
         private void BuildExtendedWing()
@@ -304,12 +380,12 @@ namespace VectorHUD.Widgets
                     _cfg.ExtendedTelemetrySlots.AddRange(new[] { "twr", "critpct", "hotskin", "shmaxk", "ec" });
                     break;
                 case "LAND":
-                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "impt", "hspd", "terr", "biome", "twr", "mass", "grav", "aoa", "pe", "ec" });
-                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "ap", "inc", "ecc", "shmaxk", "shflux" });
+                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "impt", "trjdist", "trjmaxg", "hspd", "terr", "aoa", "farld", "twr", "pe", "ec" });
+                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "trjvimp", "ias", "stall", "biome", "mass" });
                     break;
                 case "HEAT":
-                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "critpct", "hotskin", "hotcore", "cflux", "dynq", "mach", "aoa", "impt", "pe", "shmaxk" });
-                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "shflux", "mass", "ec", "hspd", "terr" });
+                    _cfg.PrimaryTelemetrySlots.AddRange(new[] { "critpct", "hotskin", "hotcore", "cflux", "dynq", "mach", "aoa", "impt", "trjmaxg", "shmaxk" });
+                    _cfg.ExtendedTelemetrySlots.AddRange(new[] { "trjdist", "farld", "stall", "shflux", "terr" });
                     break;
                 case "RDV":
                     _cfg.PrimaryTelemetrySlots.AddRange(new[] { "relinc", "csep", "tca", "phase", "ap", "pe", "per", "inc", "ecc", "ec" });
@@ -439,6 +515,9 @@ namespace VectorHUD.Widgets
                 _flightTopGroup.SetActive(true);
                 _trackTopGroup.SetActive(false);
 
+                _far?.Poll(vessel);
+                _trj?.Poll(vessel);
+
                 bool isAgl = vessel.altimeterDisplayState == AltimeterDisplayState.AGL;
                 VectorResources.SetButtonStyle(_aslBg, _aslLbl, !isAgl ? VectorResources.Fg : VectorResources.WellBg, VectorResources.Line, !isAgl ? VectorResources.WellBg : VectorResources.FgMuted);
                 VectorResources.SetButtonStyle(_aglBg, _aglLbl, isAgl ? VectorResources.Fg : VectorResources.WellBg, VectorResources.Line, isAgl ? VectorResources.WellBg : VectorResources.FgMuted);
@@ -446,8 +525,16 @@ namespace VectorHUD.Widgets
                 bool inAtmo = vessel.mainBody != null && vessel.mainBody.atmosphere && vessel.altitude < vessel.mainBody.atmosphereDepth;
                 if (inAtmo)
                 {
-                    _fmt.Clear(); _fmt.Append('M'); _fmt.AppendFixed(vessel.mach, 2); _fmt.Commit(_phaseTag);
-                    _phaseTag.color = VectorResources.Amber;
+                    if (_far != null && _far.IsInstalled && _far.HasValidData && _far.Status >= FarFlightStatus.MinorStall)
+                    {
+                        _phaseTag.text = "STALL";
+                        _phaseTag.color = _far.Status == FarFlightStatus.MajorStall ? VectorResources.Danger : VectorResources.Amber;
+                    }
+                    else
+                    {
+                        _fmt.Clear(); _fmt.Append('M'); _fmt.AppendFixed(vessel.mach, 2); _fmt.Commit(_phaseTag);
+                        _phaseTag.color = VectorResources.Amber;
+                    }
                 }
                 else
                 {
@@ -506,6 +593,74 @@ namespace VectorHUD.Widgets
                     _fmt.Commit(_eVals[i]);
                     _eVals[i].color = sample.ValueColor;
                 }
+            }
+
+            UpdateReentryMiniBar(vessel, obt, isTrackingStation);
+        }
+
+        private void UpdateReentryMiniBar(Vessel vessel, Orbit obt, bool isTrackingStation)
+        {
+            if (_reentryBarBg == null) return;
+
+            bool popupOpen = _isReentryPopupOpen != null && _isReentryPopupOpen();
+            bool inAtmo = vessel != null && vessel.mainBody != null && vessel.mainBody.atmosphere && vessel.altitude < vessel.mainBody.atmosphereDepth;
+            bool subAtmoPe = obt != null && vessel != null && vessel.mainBody != null &&
+                             (vessel.mainBody.atmosphere ? obt.PeA < vessel.mainBody.atmosphereDepth : obt.PeA < 0.0);
+
+            bool show = !isTrackingStation && !Frame.IsEditMode && !popupOpen &&
+                        vessel != null && !vessel.LandedOrSplashed && !vessel.isEVA &&
+                        _trj != null && _trj.IsInstalled && _trj.HasImpact &&
+                        (inAtmo || subAtmoPe || _trj.HasTarget);
+
+            if (_reentryBarBg.gameObject.activeSelf != show)
+                _reentryBarBg.gameObject.SetActive(show);
+            if (!show) return;
+
+            _fmt.Clear(); _fmt.Append("IMP "); _fmt.AppendDurationCompact(_trj.TimeTillImpact); _fmt.Commit(_reentryImpLbl);
+            _reentryImpLbl.color = _trj.TimeTillImpact < 60.0 ? VectorResources.Amber : VectorResources.Fg;
+
+            _fmt.Clear(); _fmt.AppendFixed(_trj.MaxGForce, 1); _fmt.Append('G'); _fmt.Commit(_reentryPeakLbl);
+            Color gCol = _trj.MaxGForce > 5.5f ? VectorResources.Danger : (_trj.MaxGForce > 3.2f ? VectorResources.Amber : VectorResources.Ok);
+            _reentryPeakLbl.color = gCol;
+            Color dotCol = _trj.HasTarget && _trj.TargetDistMeters < 1000.0 ? VectorResources.Ok : gCol;
+            if (_reentryDot.FillColor != dotCol)
+            {
+                _reentryDot.FillColor = dotCol;
+                _reentryDot.SetVerticesDirty();
+            }
+
+            _fmt.Clear();
+            if (_trj.HasTarget)
+            {
+                _fmt.Append("ERR ");
+                double m = _trj.TargetDistMeters;
+                if (m < 1000.0) { _fmt.AppendFixed(m, 0); _fmt.Append(" m"); }
+                else if (m < 1e6) { _fmt.AppendFixed(m / 1000.0, 2); _fmt.Append(" km"); }
+                else { _fmt.AppendFixed(m / 1e6, 2); _fmt.Append(" Mm"); }
+                _reentryErrLbl.color = m < 1000.0 ? VectorResources.Ok : (m < 10000.0 ? VectorResources.Amber : VectorResources.Fg2);
+            }
+            else if (_far != null && _far.IsInstalled && _far.HasValidData && inAtmo)
+            {
+                _fmt.Append("AoA "); _fmt.AppendFixed(_far.AoA, 1, false, true); _fmt.Append("° · L/D "); _fmt.AppendFixed(_far.LiftToDrag, 1);
+                _reentryErrLbl.color = _far.Status >= FarFlightStatus.MinorStall ? VectorResources.Danger : VectorResources.Fg2;
+            }
+            else
+            {
+                _fmt.Append(_trj.IsAtmoImpact ? "ATMO ENTRY" : "SURFACE IMP");
+                _reentryErrLbl.color = VectorResources.FgMuted;
+            }
+            _fmt.Commit(_reentryErrLbl);
+
+            bool canGuid = _getCanTrjGuid != null && _getCanTrjGuid();
+            if (_reentryGuidBg.gameObject.activeSelf != canGuid)
+                _reentryGuidBg.gameObject.SetActive(canGuid);
+            if (canGuid)
+            {
+                bool gOn = _getTrjGuidActive != null && _getTrjGuidActive();
+                VectorResources.SetButtonStyle(_reentryGuidBg, _reentryGuidLbl,
+                    gOn ? VectorResources.OkFill : VectorResources.Surface1,
+                    gOn ? VectorResources.Ok : VectorResources.Line,
+                    gOn ? VectorResources.Ok : VectorResources.Fg2);
             }
         }
     }

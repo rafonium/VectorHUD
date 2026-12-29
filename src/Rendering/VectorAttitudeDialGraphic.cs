@@ -14,7 +14,7 @@ namespace VectorHUD.Rendering
 
     /// <summary>
     /// Pure-vector interactive HDG compass dial, PIT semicircle arc, and ROL bank bar
-    /// matching nav-control.html (DESIGN_GUIDE.md):
+    /// matching nav-control.html (DESIGN_GUIDE.md) with analytical vertex-alpha anti-aliasing:
     /// - Zero jump on click (relative-delta drag only, 3px deadzone).
     /// - Fine low sensitivity (0.35 deg/px HDG/ROL, 0.30 deg/px PIT; hold Shift for 1/3 fine-tune).
     /// - Double-click ROL bar to reset roll to 0 deg.
@@ -86,16 +86,17 @@ namespace VectorHUD.Rendering
             vh.Clear();
             Rect r = GetPixelAdjustedRect();
             if (r.width <= 2f || r.height <= 2f) return;
+            float aa = VectorAA.GetAaWidth(this);
 
             switch (Kind)
             {
-                case AttitudeDialKind.Heading: DrawHeadingDial(vh, r); break;
-                case AttitudeDialKind.Pitch:   DrawPitchArc(vh, r); break;
-                case AttitudeDialKind.Roll:    DrawRollBar(vh, r); break;
+                case AttitudeDialKind.Heading: DrawHeadingDial(vh, r, aa); break;
+                case AttitudeDialKind.Pitch:   DrawPitchArc(vh, r, aa); break;
+                case AttitudeDialKind.Roll:    DrawRollBar(vh, r, aa); break;
             }
         }
 
-        private void DrawHeadingDial(VertexHelper vh, Rect r)
+        private void DrawHeadingDial(VertexHelper vh, Rect r, float aa)
         {
             Vector2 c = new Vector2(r.center.x, r.center.y + 4f);
             float rad = Mathf.Min(r.width, r.height - 14f) * 0.40f;
@@ -104,10 +105,10 @@ namespace VectorHUD.Rendering
             Color tickCol = new Color(1f, 1f, 1f, 0.28f);
             Color majCol  = new Color(1f, 1f, 1f, 0.55f);
 
-            // Outer ring (36 segments)
-            DrawArc(vh, c, rad, 0f, 360f, 36, 1.0f, ringCol);
+            // Smooth 64-segment AA outer ring
+            VectorAA.AddCircleOutline(vh, c, rad, 64, 1.05f, ringCol, aa);
 
-            // 24 ticks (every 15 deg); North tick highlighted red
+            // 24 AA ticks (every 15 deg); North tick highlighted red
             for (int i = 0; i < 24; i++)
             {
                 float compassDeg = i * 15f;
@@ -116,18 +117,18 @@ namespace VectorHUD.Rendering
                 bool cardinal = (i % 6) == 0;
                 float len = cardinal ? 4.5f : 2.3f;
                 Color tc = (i == 0) ? VectorResources.Danger : (cardinal ? majCol : tickCol);
-                VectorRectGraphic.AddLine(vh, c + dir * (rad - len), c + dir * rad, cardinal ? 1.4f : 0.9f, tc);
+                VectorAA.AddLine(vh, c + dir * (rad - len), c + dir * rad, cardinal ? 1.4f : 0.95f, tc, aa);
             }
 
-            // Active heading needle + tip dot + white center pivot
+            // Active AA heading needle + tip dot + white center pivot
             float hRad = (90f - AngleDegrees) * Mathf.Deg2Rad;
             Vector2 tip = c + new Vector2(Mathf.Cos(hRad), Mathf.Sin(hRad)) * (rad - 1.5f);
-            VectorRectGraphic.AddLine(vh, c, tip, 1.8f, ActiveColor);
-            DrawDisk(vh, tip, 2.8f, 10, ActiveColor);
-            DrawDisk(vh, c, 2.2f, 10, VectorResources.Fg);
+            VectorAA.AddLine(vh, c, tip, 1.8f, ActiveColor, aa);
+            VectorAA.AddCircleFilled(vh, tip, 2.8f, 18, ActiveColor, aa);
+            VectorAA.AddCircleFilled(vh, c, 2.2f, 16, VectorResources.Fg, aa);
         }
 
-        private void DrawPitchArc(VertexHelper vh, Rect r)
+        private void DrawPitchArc(VertexHelper vh, Rect r, float aa)
         {
             Vector2 c = new Vector2(r.xMin + r.width * 0.28f, r.center.y + 4f);
             float rad = Mathf.Min(r.width * 0.54f, (r.height - 16f) * 0.44f);
@@ -136,38 +137,38 @@ namespace VectorHUD.Rendering
             Color tickCol = new Color(1f, 1f, 1f, 0.34f);
             Color majCol  = new Color(1f, 1f, 1f, 0.55f);
 
-            // Semicircle from -90 deg to +90 deg
-            DrawArc(vh, c, rad, -90f, 90f, 24, 1.0f, ringCol);
+            // Smooth 40-segment AA semicircle from -90 deg to +90 deg
+            VectorAA.AddArc(vh, c, rad, -90f, 90f, 40, 1.05f, ringCol, aa);
 
             // Horizontal 0-deg reference line
-            VectorRectGraphic.AddLine(vh, c, c + new Vector2(rad, 0f), 0.9f, new Color(1f, 1f, 1f, 0.20f));
+            VectorAA.AddLine(vh, c, c + new Vector2(rad, 0f), 0.95f, new Color(1f, 1f, 1f, 0.20f), aa);
 
-            // Ticks every 15 deg from -90 to +90
+            // AA ticks every 15 deg from -90 to +90
             for (int deg = -90; deg <= 90; deg += 15)
             {
                 float radA = deg * Mathf.Deg2Rad;
                 Vector2 dir = new Vector2(Mathf.Cos(radA), Mathf.Sin(radA));
                 bool major = (deg % 45) == 0;
                 float len = major ? 4.5f : 2.3f;
-                VectorRectGraphic.AddLine(vh, c + dir * (rad - len), c + dir * rad, major ? 1.4f : 0.9f, major ? majCol : tickCol);
+                VectorAA.AddLine(vh, c + dir * (rad - len), c + dir * rad, major ? 1.4f : 0.95f, major ? majCol : tickCol, aa);
             }
 
-            // Active pitch needle + tip dot + white pivot
+            // Active AA pitch needle + tip dot + white pivot
             float pRad = Mathf.Clamp(AngleDegrees, -90f, 90f) * Mathf.Deg2Rad;
             Vector2 tip = c + new Vector2(Mathf.Cos(pRad), Mathf.Sin(pRad)) * (rad - 1.5f);
-            VectorRectGraphic.AddLine(vh, c, tip, 1.8f, ActiveColor);
-            DrawDisk(vh, tip, 2.8f, 10, ActiveColor);
-            DrawDisk(vh, c, 2.2f, 10, VectorResources.Fg);
+            VectorAA.AddLine(vh, c, tip, 1.8f, ActiveColor, aa);
+            VectorAA.AddCircleFilled(vh, tip, 2.8f, 18, ActiveColor, aa);
+            VectorAA.AddCircleFilled(vh, c, 2.2f, 16, VectorResources.Fg, aa);
         }
 
-        private void DrawRollBar(VertexHelper vh, Rect r)
+        private void DrawRollBar(VertexHelper vh, Rect r, float aa)
         {
             float y = r.center.y;
             float x0 = r.xMin + 6f;
             float x1 = r.xMax - 6f;
             float mid = (x0 + x1) * 0.5f;
 
-            // Main baseline
+            // Main baseline (pixel-crisp horizontal bar)
             VectorRectGraphic.AddQuad(vh, x0, y - 0.6f, x1, y + 0.6f, new Color(1f, 1f, 1f, 0.24f));
 
             // Ticks at -180, -90, 0, +90, +180
@@ -188,36 +189,8 @@ namespace VectorHUD.Rendering
                 VectorRectGraphic.AddQuad(vh, lo, y - 1.1f, hi, y + 1.1f, new Color(ActiveColor.r, ActiveColor.g, ActiveColor.b, 0.65f));
             }
 
-            // Knob dot
-            DrawDisk(vh, new Vector2(px, y), 3.4f, 10, ActiveColor);
-        }
-
-        private static void DrawArc(VertexHelper vh, Vector2 center, float radius, float startDeg, float endDeg, int segs, float width, Color col)
-        {
-            float step = (endDeg - startDeg) / segs;
-            for (int i = 0; i < segs; i++)
-            {
-                float a0 = (startDeg + i * step) * Mathf.Deg2Rad;
-                float a1 = (startDeg + (i + 1) * step) * Mathf.Deg2Rad;
-                VectorRectGraphic.AddLine(vh,
-                    center + new Vector2(Mathf.Cos(a0), Mathf.Sin(a0)) * radius,
-                    center + new Vector2(Mathf.Cos(a1), Mathf.Sin(a1)) * radius,
-                    width, col);
-            }
-        }
-
-        private static void DrawDisk(VertexHelper vh, Vector2 center, float radius, int segs, Color col)
-        {
-            for (int i = 0; i < segs; i++)
-            {
-                float a0 = (i / (float)segs) * Mathf.PI * 2f;
-                float a1 = ((i + 1) / (float)segs) * Mathf.PI * 2f;
-                VectorRectGraphic.AddTriangle(vh,
-                    center,
-                    center + new Vector2(Mathf.Cos(a0), Mathf.Sin(a0)) * radius,
-                    center + new Vector2(Mathf.Cos(a1), Mathf.Sin(a1)) * radius,
-                    col);
-            }
+            // Smooth AA knob dot
+            VectorAA.AddCircleFilled(vh, new Vector2(px, y), 3.4f, 18, ActiveColor, aa);
         }
     }
 }

@@ -68,8 +68,10 @@ namespace VectorHUD.Core
         public NavBallTheme NavTheme = NavBallTheme.SpaceXDark;
         public AltitudeFormatMode AltitudeFormat = AltitudeFormatMode.AutoMetric;
         public float MasterScale = 1.0f;
+        public float BoxOpacity = 1.0f;
         public bool ShowProfiler = false;
         public bool SnapToEdges = false;
+        public bool UseStockSasForGuidance = false;
 
         // Stock HUD & Mod UI visibility flags
         public bool HideStockNavBall = true;
@@ -82,6 +84,8 @@ namespace VectorHUD.Core
         public bool HideKerHud = true;
         public bool HideBetterTimeWarp = true;
         public bool HideFmrsUi = true;
+        public bool HideTrajectoriesUi = true;
+        public bool HideTwpUi = true;
 
         // Customizable Altimetry/KER telemetry slots (10 primary + 5 extended)
         public readonly List<string> PrimaryTelemetrySlots = new List<string>
@@ -133,6 +137,7 @@ namespace VectorHUD.Core
             SetDefaultShortcut("hud.palette", true, false, false, KeyCode.Space, false);
             SetDefaultShortcut("hud.planner", false, true, false, KeyCode.M, true);
             SetDefaultShortcut("hud.launch", false, true, false, KeyCode.A, true);
+            SetDefaultShortcut("hud.reentry", false, true, false, KeyCode.T, true);
             SetDefaultShortcut("act.execnode", false, true, false, KeyCode.X, true);
             SetDefaultShortcut("act.killrot", false, true, false, KeyCode.K, false);
             SetDefaultShortcut("mj.landing", false, true, false, KeyCode.L, true);
@@ -216,8 +221,10 @@ namespace VectorHUD.Core
                         if (n.HasValue("NavTheme") && Enum.TryParse(n.GetValue("NavTheme"), out NavBallTheme t)) NavTheme = t;
                         if (n.HasValue("AltitudeFormat") && Enum.TryParse(n.GetValue("AltitudeFormat"), out AltitudeFormatMode af)) AltitudeFormat = af;
                         if (n.HasValue("MasterScale") && float.TryParse(n.GetValue("MasterScale"), out float ms)) MasterScale = Mathf.Clamp(ms, 0.75f, 1.30f);
+                        if (n.HasValue("BoxOpacity") && float.TryParse(n.GetValue("BoxOpacity"), out float bo)) BoxOpacity = Mathf.Clamp01(bo);
                         if (n.HasValue("ShowProfiler") && bool.TryParse(n.GetValue("ShowProfiler"), out bool sp)) ShowProfiler = sp;
                         ReadBool(n, "SnapToEdges", ref SnapToEdges);
+                        ReadBool(n, "UseStockSasForGuidance", ref UseStockSasForGuidance);
 
                         ReadBool(n, "HideStockNavBall", ref HideStockNavBall);
                         ReadBool(n, "HideStockAltimeter", ref HideStockAltimeter);
@@ -229,6 +236,8 @@ namespace VectorHUD.Core
                         ReadBool(n, "HideKerHud", ref HideKerHud);
                         ReadBool(n, "HideBetterTimeWarp", ref HideBetterTimeWarp);
                         ReadBool(n, "HideFmrsUi", ref HideFmrsUi);
+                        ReadBool(n, "HideTrajectoriesUi", ref HideTrajectoriesUi);
+                        ReadBool(n, "HideTwpUi", ref HideTwpUi);
 
                         string prim = n.GetValue("PrimaryTelemetry");
                         if (!string.IsNullOrEmpty(prim))
@@ -316,8 +325,10 @@ namespace VectorHUD.Core
                 sn.AddValue("NavTheme", NavTheme.ToString());
                 sn.AddValue("AltitudeFormat", AltitudeFormat.ToString());
                 sn.AddValue("MasterScale", MasterScale.ToString("0.###"));
+                sn.AddValue("BoxOpacity", BoxOpacity.ToString("0.###"));
                 sn.AddValue("ShowProfiler", ShowProfiler.ToString());
                 sn.AddValue("SnapToEdges", SnapToEdges.ToString());
+                sn.AddValue("UseStockSasForGuidance", UseStockSasForGuidance.ToString());
                 sn.AddValue("HideStockNavBall", HideStockNavBall.ToString());
                 sn.AddValue("HideStockAltimeter", HideStockAltimeter.ToString());
                 sn.AddValue("HideStockStaging", HideStockStaging.ToString());
@@ -328,6 +339,8 @@ namespace VectorHUD.Core
                 sn.AddValue("HideKerHud", HideKerHud.ToString());
                 sn.AddValue("HideBetterTimeWarp", HideBetterTimeWarp.ToString());
                 sn.AddValue("HideFmrsUi", HideFmrsUi.ToString());
+                sn.AddValue("HideTrajectoriesUi", HideTrajectoriesUi.ToString());
+                sn.AddValue("HideTwpUi", HideTwpUi.ToString());
                 sn.AddValue("PrimaryTelemetry", string.Join(",", PrimaryTelemetrySlots));
                 sn.AddValue("ExtendedTelemetry", string.Join(",", ExtendedTelemetrySlots));
                 var sRoot = new ConfigNode();

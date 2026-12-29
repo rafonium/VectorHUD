@@ -304,9 +304,12 @@ namespace VectorHUD.Integrations
 
         /// <summary>
         /// Unified guidance command with automatic Stock SAS <-> SmartASS interlock.
+        /// When preferStockSas is true, all guidance modes EXCEPT SurfaceAtt use KSP Stock SAS;
+        /// SurfaceAtt always uses MechJeb SmartASS when installed.
         /// </summary>
         public void ApplyGuidance(Vessel vessel, GuidanceCommand cmd, FlightGlobals.SpeedDisplayModes speedMode,
-            double hdg = 90.0, double pit = 0.0, double rol = 0.0, bool lockRoll = true, bool resetPid = true)
+            double hdg = 90.0, double pit = 0.0, double rol = 0.0, bool lockRoll = true, bool resetPid = true,
+            bool preferStockSas = false)
         {
             if (vessel == null) return;
 
@@ -314,11 +317,15 @@ namespace VectorHUD.Integrations
             {
                 SetSmartAssOff();
                 vessel.ActionGroups.SetGroup(KSPActionGroup.SAS, false);
+                vessel.Autopilot?.Disable();
                 return;
             }
 
-            // Use MechJeb SmartASS when available (supports exact SURFACE H/P/R & superior damping)
-            if (_smartAss != null && _tSmartTarget != null && _mSaEngage != null)
+            bool useSmartAss = (cmd == GuidanceCommand.SurfaceAtt || !preferStockSas)
+                               && _smartAss != null && _tSmartTarget != null && _mSaEngage != null;
+
+            // Use MechJeb SmartASS when selected (or always for SurfaceAtt HDG/PIT/ROL)
+            if (useSmartAss)
             {
                 string targetName = MapSmartAssTarget(cmd, speedMode);
                 if (targetName != null)
@@ -326,6 +333,7 @@ namespace VectorHUD.Integrations
                     try
                     {
                         vessel.ActionGroups.SetGroup(KSPActionGroup.SAS, false); // Interlock: disable stock SAS
+                        vessel.Autopilot?.Disable();
                         if (cmd != GuidanceCommand.Hold && _attitudeCtrl != null && _fAttKillRot != null)
                             _fAttKillRot.SetValue(_attitudeCtrl, false);
 
@@ -355,12 +363,17 @@ namespace VectorHUD.Integrations
                 }
             }
 
-            // Clean Stock SAS fallback
+            // KSP Stock SAS (direct Enable(mode) prevents VesselAutopilot.Update() from resetting to StabilityAssist!)
             SetSmartAssOff();
             vessel.ActionGroups.SetGroup(KSPActionGroup.SAS, true);
             VesselAutopilot.AutopilotMode sasMode = MapStockSasMode(cmd);
-            if (vessel.Autopilot != null && vessel.Autopilot.CanSetMode(sasMode))
-                vessel.Autopilot.SetMode(sasMode);
+            if (vessel.Autopilot != null)
+            {
+                if (vessel.Autopilot.CanSetMode(sasMode))
+                    vessel.Autopilot.Enable(sasMode);
+                else if (vessel.Autopilot.CanSetMode(VesselAutopilot.AutopilotMode.StabilityAssist))
+                    vessel.Autopilot.Enable(VesselAutopilot.AutopilotMode.StabilityAssist);
+            }
         }
 
         public void SetSmartAssOff()
@@ -465,7 +478,7 @@ namespace VectorHUD.Integrations
             }
         }
 
-        private static VesselAutopilot.AutopilotMode MapStockSasMode(GuidanceCommand cmd)
+        public static VesselAutopilot.AutopilotMode MapStockSasMode(GuidanceCommand cmd)
         {
             switch (cmd)
             {
@@ -479,6 +492,23 @@ namespace VectorHUD.Integrations
                 case GuidanceCommand.AntiTarget: return VesselAutopilot.AutopilotMode.AntiTarget;
                 case GuidanceCommand.Node:       return VesselAutopilot.AutopilotMode.Maneuver;
                 default:                         return VesselAutopilot.AutopilotMode.StabilityAssist;
+            }
+        }
+
+        public static GuidanceCommand MapFromStockSasMode(VesselAutopilot.AutopilotMode mode)
+        {
+            switch (mode)
+            {
+                case VesselAutopilot.AutopilotMode.Prograde:   return GuidanceCommand.Prograde;
+                case VesselAutopilot.AutopilotMode.Retrograde: return GuidanceCommand.Retrograde;
+                case VesselAutopilot.AutopilotMode.Normal:     return GuidanceCommand.Normal;
+                case VesselAutopilot.AutopilotMode.Antinormal: return GuidanceCommand.AntiNormal;
+                case VesselAutopilot.AutopilotMode.RadialOut:  return GuidanceCommand.RadialOut;
+                case VesselAutopilot.AutopilotMode.RadialIn:   return GuidanceCommand.RadialIn;
+                case VesselAutopilot.AutopilotMode.Target:     return GuidanceCommand.Target;
+                case VesselAutopilot.AutopilotMode.AntiTarget: return GuidanceCommand.AntiTarget;
+                case VesselAutopilot.AutopilotMode.Maneuver:   return GuidanceCommand.Node;
+                default:                                       return GuidanceCommand.Hold;
             }
         }
     }

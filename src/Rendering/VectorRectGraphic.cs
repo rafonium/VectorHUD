@@ -14,7 +14,18 @@ namespace VectorHUD.Rendering
         StarOutline = 6,   // Unpinned star
         Refresh = 7,       // Circular refresh arrows
         Gear = 8,          // Crisp vector settings gear (FMRS inline settings)
-        Rocket = 9         // Crisp vector ascent arrow/chevron (ASC trigger)
+        Rocket = 9,        // Crisp vector ascent arrow/chevron (ASC trigger)
+        SasHold = 10,      // Stability Assist / Hold crosshair ring
+        SasPrograde = 11,  // Prograde circle + dot + 3 fins
+        SasRetrograde = 12,// Retrograde circle + X + 3 Y-fins
+        SasNormal = 13,    // Normal upward triangle + center dot
+        SasAntiNormal = 14,// Anti-Normal downward triangle + bottom stem
+        SasRadialOut = 15, // Radial Out circle + 4 outward diagonal legs
+        SasRadialIn = 16,  // Radial In circle + 4 inward diagonal spokes
+        SasTarget = 17,    // Target 4-arc lock reticle + center dot
+        SasAntiTarget = 18,// Anti-Target 4-arc lock reticle + center X
+        SasManeuver = 19,  // Maneuver node 3-prong ring
+        Trajectory = 20    // Parabolic reentry arc + impact dot (TRJ trigger)
     }
 
     /// <summary>
@@ -53,6 +64,10 @@ namespace VectorHUD.Rendering
 
         // Optional crisp pure-vector centered icon glyph
         public VectorGlyphType Glyph = VectorGlyphType.None;
+        public Vector2 GlyphOffset = Vector2.zero;
+
+        private static readonly Vector2[] _starScratch = new Vector2[10];
+        private static readonly Vector2[] _triScratch = new Vector2[3];
 
         protected override void OnPopulateMesh(VertexHelper vh)
         {
@@ -92,8 +107,9 @@ namespace VectorHUD.Rendering
 
             if (UseResizeGlyph)
             {
-                AddLine(vh, new Vector2(r.xMin + 3f, r.yMin + 3f), new Vector2(r.xMax - 3f, r.yMax - 3f), 1.3f, GlyphColor);
-                AddLine(vh, new Vector2(r.xMin + 7f, r.yMin + 3f), new Vector2(r.xMax - 3f, r.yMax - 7f), 1.3f, GlyphColor);
+                float aa = VectorAA.GetAaWidth(this);
+                VectorAA.AddLine(vh, new Vector2(r.xMin + 3f, r.yMin + 3f), new Vector2(r.xMax - 3f, r.yMax - 3f), 1.3f, GlyphColor, aa);
+                VectorAA.AddLine(vh, new Vector2(r.xMin + 7f, r.yMin + 3f), new Vector2(r.xMax - 3f, r.yMax - 7f), 1.3f, GlyphColor, aa);
             }
 
             if (Glyph != VectorGlyphType.None)
@@ -102,8 +118,9 @@ namespace VectorHUD.Rendering
 
         private void DrawGlyph(VertexHelper vh, Rect r)
         {
-            Vector2 c = r.center;
+            Vector2 c = r.center + GlyphOffset;
             float s = Mathf.Min(r.width, r.height) * 0.5f;
+            float aa = VectorAA.GetAaWidth(this);
 
             switch (Glyph)
             {
@@ -123,17 +140,17 @@ namespace VectorHUD.Rendering
                 }
                 case VectorGlyphType.ManeuverNode:
                 {
-                    // Authentic compact 6-spoke KSP maneuver node glyph (ring + 6 radial handles)
+                    // Authentic compact 6-spoke KSP maneuver node glyph (AA ring + 6 radial handles)
                     float radIn = Mathf.Clamp(s * 0.36f, 2.2f, 3.4f);
                     float radOut = Mathf.Clamp(s * 0.78f, 5.0f, 6.8f);
-                    DrawRing(vh, c, radIn, 1.1f, 12, GlyphColor);
+                    VectorAA.AddCircleOutline(vh, c, radIn, 18, 1.15f, GlyphColor, aa);
                     for (int i = 0; i < 6; i++)
                     {
                         float ang = (i * 60f + 30f) * Mathf.Deg2Rad;
                         Vector2 dir = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang));
-                        AddLine(vh, c + dir * radIn, c + dir * radOut, 1.1f, GlyphColor);
+                        VectorAA.AddLine(vh, c + dir * radIn, c + dir * radOut, 1.15f, GlyphColor, aa);
                         Vector2 tip = c + dir * radOut;
-                        AddQuad(vh, tip.x - 1.0f, tip.y - 1.0f, tip.x + 1.0f, tip.y + 1.0f, GlyphColor);
+                        VectorAA.AddCircleFilled(vh, tip, 1.15f, 10, GlyphColor, aa);
                     }
                     break;
                 }
@@ -147,11 +164,11 @@ namespace VectorHUD.Rendering
                 case VectorGlyphType.Play:
                 {
                     float hh = Mathf.Clamp(s * 0.50f, 3.5f, 5.0f);
-                    AddTriangle(vh,
+                    VectorAA.AddTriangleFilled(vh,
                         new Vector2(c.x - 2.6f, c.y - hh),
                         new Vector2(c.x - 2.6f, c.y + hh),
                         new Vector2(c.x + 3.6f, c.y),
-                        GlyphColor);
+                        GlyphColor, aa);
                     break;
                 }
                 case VectorGlyphType.StarFilled:
@@ -164,51 +181,39 @@ namespace VectorHUD.Rendering
                     {
                         float a0 = (90f + i * 72f) * Mathf.Deg2Rad;
                         float a1 = (90f + i * 72f + 36f) * Mathf.Deg2Rad;
-                        float a2 = (90f + (i + 1) * 72f) * Mathf.Deg2Rad;
-                        Vector2 p0 = c + new Vector2(Mathf.Cos(a0), Mathf.Sin(a0)) * outer;
-                        Vector2 p1 = c + new Vector2(Mathf.Cos(a1), Mathf.Sin(a1)) * inner;
-                        Vector2 p2 = c + new Vector2(Mathf.Cos(a2), Mathf.Sin(a2)) * outer;
-                        if (filled)
-                        {
-                            AddTriangle(vh, c, p0, p1, GlyphColor);
-                            AddTriangle(vh, c, p1, p2, GlyphColor);
-                        }
-                        else
-                        {
-                            AddLine(vh, p0, p1, 1.0f, GlyphColor);
-                            AddLine(vh, p1, p2, 1.0f, GlyphColor);
-                        }
+                        _starScratch[i * 2]     = c + new Vector2(Mathf.Cos(a0), Mathf.Sin(a0)) * outer;
+                        _starScratch[i * 2 + 1] = c + new Vector2(Mathf.Cos(a1), Mathf.Sin(a1)) * inner;
+                    }
+                    if (filled)
+                    {
+                        for (int i = 0; i < 10; i++)
+                            AddTriangle(vh, c, _starScratch[i], _starScratch[(i + 1) % 10], GlyphColor);
+                        VectorAA.AddPolyline(vh, _starScratch, 10, 0.85f, GlyphColor, aa, closed: true, featherEnds: false);
+                    }
+                    else
+                    {
+                        VectorAA.AddPolyline(vh, _starScratch, 10, 1.05f, GlyphColor, aa, closed: true, featherEnds: false);
                     }
                     break;
                 }
                 case VectorGlyphType.Refresh:
                 {
                     float rad = Mathf.Clamp(s * 0.54f, 3.8f, 5.2f);
-                    // 270-degree circular arc + tiny arrowhead
-                    const int segs = 12;
-                    for (int i = 0; i < segs; i++)
-                    {
-                        float a0 = (40f + i * (275f / segs)) * Mathf.Deg2Rad;
-                        float a1 = (40f + (i + 1) * (275f / segs)) * Mathf.Deg2Rad;
-                        AddLine(vh,
-                            c + new Vector2(Mathf.Cos(a0), Mathf.Sin(a0)) * rad,
-                            c + new Vector2(Mathf.Cos(a1), Mathf.Sin(a1)) * rad,
-                            1.2f, GlyphColor);
-                    }
+                    VectorAA.AddArc(vh, c, rad, 40f, 315f, 20, 1.25f, GlyphColor, aa);
                     Vector2 tip = c + new Vector2(Mathf.Cos(40f * Mathf.Deg2Rad), Mathf.Sin(40f * Mathf.Deg2Rad)) * rad;
-                    AddTriangle(vh, tip + new Vector2(0.5f, 1.8f), tip + new Vector2(-2.2f, 0.2f), tip + new Vector2(1.2f, -1.5f), GlyphColor);
+                    VectorAA.AddTriangleFilled(vh, tip + new Vector2(0.5f, 1.8f), tip + new Vector2(-2.2f, 0.2f), tip + new Vector2(1.2f, -1.5f), GlyphColor, aa);
                     break;
                 }
                 case VectorGlyphType.Gear:
                 {
                     float rIn = Mathf.Clamp(s * 0.34f, 2.0f, 2.8f);
                     float rOut = Mathf.Clamp(s * 0.66f, 4.0f, 5.2f);
-                    DrawRing(vh, c, rIn, 1.15f, 10, GlyphColor);
+                    VectorAA.AddCircleOutline(vh, c, rIn, 18, 1.2f, GlyphColor, aa);
                     for (int i = 0; i < 8; i++)
                     {
                         float a = i * 45f * Mathf.Deg2Rad;
                         Vector2 d = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
-                        AddLine(vh, c + d * (rIn + 0.5f), c + d * rOut, 1.25f, GlyphColor);
+                        VectorAA.AddLine(vh, c + d * (rIn + 0.5f), c + d * rOut, 1.25f, GlyphColor, aa);
                     }
                     break;
                 }
@@ -216,9 +221,172 @@ namespace VectorHUD.Rendering
                 {
                     float hh = Mathf.Clamp(s * 0.62f, 3.8f, 5.0f);
                     float hw = hh * 0.68f;
-                    AddLine(vh, new Vector2(c.x, c.y + hh), new Vector2(c.x + hw, c.y - hh * 0.15f), 1.3f, GlyphColor);
-                    AddLine(vh, new Vector2(c.x, c.y + hh), new Vector2(c.x - hw, c.y - hh * 0.15f), 1.3f, GlyphColor);
-                    AddLine(vh, new Vector2(c.x - hw * 0.72f, c.y - hh * 0.75f), new Vector2(c.x + hw * 0.72f, c.y - hh * 0.75f), 1.3f, GlyphColor);
+                    VectorAA.AddLine(vh, new Vector2(c.x, c.y + hh), new Vector2(c.x + hw, c.y - hh * 0.15f), 1.35f, GlyphColor, aa);
+                    VectorAA.AddLine(vh, new Vector2(c.x, c.y + hh), new Vector2(c.x - hw, c.y - hh * 0.15f), 1.35f, GlyphColor, aa);
+                    VectorAA.AddLine(vh, new Vector2(c.x - hw * 0.72f, c.y - hh * 0.75f), new Vector2(c.x + hw * 0.72f, c.y - hh * 0.75f), 1.35f, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.SasHold:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float rad = 4.5f * sc;
+                    float w = 1.6f * sc;
+                    VectorAA.AddCircleOutline(vh, c, rad, 28, w, GlyphColor, aa);
+                    float r0 = rad + 0.55f * sc;
+                    float r1 = 7.1f * sc;
+                    VectorAA.AddLine(vh, c + new Vector2(0f,  r0), c + new Vector2(0f,  r1), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2(0f, -r0), c + new Vector2(0f, -r1), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2(-r0, 0f), c + new Vector2(-r1, 0f), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2( r0, 0f), c + new Vector2( r1, 0f), w, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.SasPrograde:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float rad = 4.6f * sc;
+                    float w = 1.6f * sc;
+                    VectorAA.AddCircleOutline(vh, c, rad, 28, w, GlyphColor, aa);
+                    VectorAA.AddCircleFilled(vh, c, 1.65f * sc, 16, GlyphColor, aa);
+                    float r0 = rad + 0.55f * sc;
+                    float r1 = 7.7f * sc;
+                    VectorAA.AddLine(vh, c + new Vector2(0f,  r0), c + new Vector2(0f,  r1), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2(-r0, 0f), c + new Vector2(-r1, 0f), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2( r0, 0f), c + new Vector2( r1, 0f), w, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.SasRetrograde:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float rad = 4.6f * sc;
+                    float w = 1.6f * sc;
+                    VectorAA.AddCircleOutline(vh, c, rad, 28, w, GlyphColor, aa);
+                    float xh = 2.25f * sc;
+                    VectorAA.AddLine(vh, c + new Vector2(-xh, -xh), c + new Vector2(xh,  xh), 1.35f * sc, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2(-xh,  xh), c + new Vector2(xh, -xh), 1.35f * sc, GlyphColor, aa);
+                    float r0 = rad + 0.55f * sc;
+                    float r1 = 7.7f * sc;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        float a = (90f + i * 120f) * Mathf.Deg2Rad;
+                        Vector2 d = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+                        VectorAA.AddLine(vh, c + d * r0, c + d * r1, w, GlyphColor, aa);
+                    }
+                    break;
+                }
+                case VectorGlyphType.SasNormal:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float w = 1.6f * sc;
+                    _triScratch[0] = c + new Vector2(0f,         6.7f * sc);
+                    _triScratch[1] = c + new Vector2( 6.3f * sc, -4.4f * sc);
+                    _triScratch[2] = c + new Vector2(-6.3f * sc, -4.4f * sc);
+                    VectorAA.AddPolyline(vh, _triScratch, 3, w, GlyphColor, aa, closed: true, featherEnds: false);
+                    VectorAA.AddCircleFilled(vh, c + new Vector2(0f, -0.75f * sc), 1.55f * sc, 16, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.SasAntiNormal:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float w = 1.6f * sc;
+                    _triScratch[0] = c + new Vector2(0f,         -5.1f * sc);
+                    _triScratch[1] = c + new Vector2( 6.2f * sc,  5.5f * sc);
+                    _triScratch[2] = c + new Vector2(-6.2f * sc,  5.5f * sc);
+                    VectorAA.AddPolyline(vh, _triScratch, 3, w, GlyphColor, aa, closed: true, featherEnds: false);
+                    VectorAA.AddLine(vh, c + new Vector2(0f, -5.6f * sc), c + new Vector2(0f, -8.2f * sc), w, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.SasRadialOut:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float rad = 4.4f * sc;
+                    float w = 1.6f * sc;
+                    VectorAA.AddCircleOutline(vh, c, rad, 28, w, GlyphColor, aa);
+                    float r0 = rad + 0.55f * sc;
+                    float r1 = 7.6f * sc;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float a = (45f + i * 90f) * Mathf.Deg2Rad;
+                        Vector2 d = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+                        VectorAA.AddLine(vh, c + d * r0, c + d * r1, w, GlyphColor, aa);
+                    }
+                    break;
+                }
+                case VectorGlyphType.SasRadialIn:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float rad = 5.8f * sc;
+                    float w = 1.6f * sc;
+                    VectorAA.AddCircleOutline(vh, c, rad, 28, w, GlyphColor, aa);
+                    float r0 = 1.85f * sc;
+                    float r1 = rad - 0.65f * sc;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float a = (45f + i * 90f) * Mathf.Deg2Rad;
+                        Vector2 d = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+                        VectorAA.AddLine(vh, c + d * r0, c + d * r1, 1.45f * sc, GlyphColor, aa);
+                    }
+                    break;
+                }
+                case VectorGlyphType.SasTarget:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float rad = 5.8f * sc;
+                    float w = 1.6f * sc;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float a0 = 16f + i * 90f;
+                        VectorAA.AddArc(vh, c, rad, a0, a0 + 58f, 10, w, GlyphColor, aa);
+                    }
+                    VectorAA.AddCircleFilled(vh, c, 1.85f * sc, 16, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.SasAntiTarget:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float rad = 5.8f * sc;
+                    float w = 1.6f * sc;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float a0 = 16f + i * 90f;
+                        VectorAA.AddArc(vh, c, rad, a0, a0 + 58f, 10, w, GlyphColor, aa);
+                    }
+                    float xh = 2.55f * sc;
+                    VectorAA.AddLine(vh, c + new Vector2(-xh, -xh), c + new Vector2(xh,  xh), 1.45f * sc, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2(-xh,  xh), c + new Vector2(xh, -xh), 1.45f * sc, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.SasManeuver:
+                {
+                    float sc = Mathf.Clamp(Mathf.Min(r.width, r.height) / 34f, 0.75f, 1.35f);
+                    float rad = 4.7f * sc;
+                    float w = 1.6f * sc;
+                    VectorAA.AddCircleOutline(vh, c, rad, 28, w, GlyphColor, aa);
+                    float rOut0 = rad + 0.55f * sc;
+                    float rOut1 = 7.5f * sc;
+                    float rIn0  = 2.6f * sc;
+                    float rIn1  = rad - 0.55f * sc;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        float a = (90f + i * 120f) * Mathf.Deg2Rad;
+                        Vector2 d = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+                        VectorAA.AddLine(vh, c + d * rOut0, c + d * rOut1, w, GlyphColor, aa);
+                        VectorAA.AddLine(vh, c + d * rIn0,  c + d * rIn1,  1.3f * sc, GlyphColor, aa);
+                    }
+                    break;
+                }
+                case VectorGlyphType.Trajectory:
+                {
+                    // Clean parabolic reentry arc from top-left curving down to an impact crosshair dot at bottom-right
+                    float hh = Mathf.Clamp(s * 0.62f, 3.8f, 5.2f);
+                    float hw = hh * 0.85f;
+                    _starScratch[0] = c + new Vector2(-hw,        hh * 0.72f);
+                    _starScratch[1] = c + new Vector2(-hw * 0.25f, hh * 0.56f);
+                    _starScratch[2] = c + new Vector2( hw * 0.28f, hh * 0.14f);
+                    _starScratch[3] = c + new Vector2( hw * 0.62f, -hh * 0.45f);
+                    VectorAA.AddPolyline(vh, _starScratch, 4, 1.35f, GlyphColor, aa, closed: false, featherEnds: true);
+                    Vector2 imp = c + new Vector2(hw * 0.68f, -hh * 0.62f);
+                    VectorAA.AddCircleFilled(vh, imp, 1.55f, 12, GlyphColor, aa);
+                    VectorAA.AddLine(vh, new Vector2(c.x - hw * 0.9f, c.y - hh * 0.88f), new Vector2(c.x + hw * 0.95f, c.y - hh * 0.88f), 1.0f, new Color(GlyphColor.r, GlyphColor.g, GlyphColor.b, GlyphColor.a * 0.55f), aa);
                     break;
                 }
             }
@@ -236,19 +404,6 @@ namespace VectorHUD.Rendering
                 float h = Mathf.Max(2.5f, r.height * frac);
                 Color c = i < SignalLitBars ? SignalLitColor : SignalDimColor;
                 AddQuad(vh, x0, r.yMin, x0 + bw, r.yMin + h, c);
-            }
-        }
-
-        private static void DrawRing(VertexHelper vh, Vector2 center, float radius, float width, int segments, Color col)
-        {
-            for (int i = 0; i < segments; i++)
-            {
-                float a0 = (i / (float)segments) * Mathf.PI * 2f;
-                float a1 = ((i + 1) / (float)segments) * Mathf.PI * 2f;
-                AddLine(vh,
-                    center + new Vector2(Mathf.Cos(a0), Mathf.Sin(a0)) * radius,
-                    center + new Vector2(Mathf.Cos(a1), Mathf.Sin(a1)) * radius,
-                    width, col);
             }
         }
 

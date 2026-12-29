@@ -26,11 +26,14 @@ namespace VectorHUD.Widgets
         private readonly MechJebBridge _mj;
         private readonly MechJebAscentBridge _asc;
         private readonly LaunchGuidancePopup _launchPopup;
+        private readonly TrajectoriesBridge _trj;
+        private readonly ReentryPopup _reentryPopup;
+        private readonly VectorHudSettings _cfg;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(32);
 
         private VectorNavBallGraphic _navBall;
-        private TextMeshProUGUI _frameLbl, _velVal, _guidLbl, _ascLbl, _thrVal, _gVal, _hdgVal, _pitVal, _rolVal;
-        private VectorRectGraphic _frameBg, _guidBg, _ascBg, _ascIcon, _thrBar, _gBar, _vSeam, _attCloseBg;
+        private TextMeshProUGUI _frameLbl, _velVal, _guidLbl, _ascLbl, _trjLbl, _thrVal, _gVal, _hdgVal, _pitVal, _rolVal;
+        private VectorRectGraphic _frameBg, _guidBg, _ascBg, _ascIcon, _trjBg, _trjIcon, _thrBar, _gBar, _gPeakTick, _vSeam, _attCloseBg, _botBg;
         private RectTransform _navPaneRt, _railPaneRt;
 
         // Vessel system buttons
@@ -65,7 +68,39 @@ namespace VectorHUD.Widgets
 
         // Guidance & Smooth ATT State Machine
         private bool _guidOn;
+        private bool _trjGuidActive;
+        private float _nextTrjGuidTime;
         private GuidanceCommand _activeCmd = GuidanceCommand.Hold;
+        public bool IsTrjGuidActive => _trjGuidActive;
+        public bool CanUseTrjGuid => (_mj != null && _mj.HasVesselMechJeb || HasStarshipFlapGncApi) && _trj != null && _trj.IsInstalled;
+        public event Action OnTrjGuidChanged;
+
+        // Soft-optional compiled delegate to StarshipFlaps.StarshipFlapGuidanceAPI (zero hard dependency!)
+        private static bool s_sfApiResolved;
+        private static Action<Vessel, Vector3, Vector3, bool, float> s_sfSetTarget;
+        private static Action<Vessel> s_sfClearTarget;
+        private static bool HasStarshipFlapGncApi { get { EnsureStarshipFlapApi(); return s_sfSetTarget != null; } }
+
+        private static void EnsureStarshipFlapApi()
+        {
+            if (s_sfApiResolved) return;
+            s_sfApiResolved = true;
+            try
+            {
+                foreach (var la in AssemblyLoader.loadedAssemblies)
+                {
+                    if (la.assembly == null || la.assembly.GetName().Name != "StarshipFlaps") continue;
+                    Type t = la.assembly.GetType("StarshipFlaps.StarshipFlapGuidanceAPI");
+                    if (t == null) break;
+                    var mSet = t.GetMethod("SetExternalTargetDirection", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                    var mClr = t.GetMethod("ClearExternalTarget", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                    if (mSet != null) s_sfSetTarget = (Action<Vessel, Vector3, Vector3, bool, float>)Delegate.CreateDelegate(typeof(Action<Vessel, Vector3, Vector3, bool, float>), mSet);
+                    if (mClr != null) s_sfClearTarget = (Action<Vessel>)Delegate.CreateDelegate(typeof(Action<Vessel>), mClr);
+                    break;
+                }
+            }
+            catch { }
+        }
         private bool _planMode = true;
         private bool _lockRoll = true;
         private int _stepExp = 0; // -1=0.1, 0=1, 1=10, 2=100
@@ -77,20 +112,32 @@ namespace VectorHUD.Widgets
         private bool _pilotOverrodeDamping;
 
         private float _curHdg, _curPit, _curRol;
+        private Guid _lastVesselId;
         private float _nextTextTime;
+        private int _lastAvailMask = -1;
+        private float _lastThrH = -1f;
+        private float _lastGH = -1f;
+        private float _lastPeakGY = -1f;
+        private Color _lastGCol = Color.clear;
 
-        public NavControlWidget(Transform canvasRoot, MechJebBridge mj, MechJebAscentBridge asc, LaunchGuidancePopup launchPopup, VectorHudSettings cfg)
+        public NavControlWidget(Transform canvasRoot, MechJebBridge mj, MechJebAscentBridge asc, LaunchGuidancePopup launchPopup, TrajectoriesBridge trj, ReentryPopup reentryPopup, VectorHudSettings cfg)
         {
             _mj = mj;
             _asc = asc;
             _launchPopup = launchPopup;
+            _trj = trj;
+            _reentryPopup = reentryPopup;
+            _cfg = cfg;
             Frame = WidgetFrame.Create("nav", canvasRoot, 380f, 300f, 188f);
             BuildCore(cfg);
             BuildAttWing();
             if (_launchPopup != null)
                 _launchPopup.OnVisibilityChanged += RefreshAscButtonVisual;
+            if (_reentryPopup != null)
+                _reentryPopup.OnVisibilityChanged += RefreshTrjButtonVisual;
             RefreshGuidanceStyles();
             RefreshAscButtonVisual();
+            RefreshTrjButtonVisual();
             Frame.OnWingSideChanged += ApplySideLayout;
             ApplySideLayout(Frame.IsWingFlippedLeft);
         }
@@ -108,7 +155,16 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_frameBg.rectTransform, 8f, 5f, 44f, 20f);
 
             _velVal = VectorResources.CreateText("VelVal", root, "0.0 m/s", 16.0f, VectorResources.Fg, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(_velVal.rectTransform, 56f, 2f, 206f, 26f);
+            VectorResources.SetTopLeft(_velVal.rectTransform, 54f, 2f, 160f, 26f);
+
+            VectorResources.CreateButton("TrjBtn", root, "TRJ", 8.6f, () => _reentryPopup?.Toggle(), out _trjBg, out _trjLbl);
+            VectorResources.SetTopLeft(_trjBg.rectTransform, 216f, 5f, 46f, 20f);
+            VectorResources.Stretch(_trjLbl.rectTransform, 13f, 0f, 2f, 0f);
+            _trjIcon = VectorResources.CreatePanel("TrjIco", _trjBg.transform, Color.clear, Color.clear, 0f, false);
+            _trjIcon.Glyph = VectorGlyphType.Trajectory;
+            _trjIcon.GlyphColor = VectorResources.Fg2;
+            VectorResources.SetTopLeft(_trjIcon.rectTransform, 3f, 3f, 12f, 14f);
+            if (_trj == null || !_trj.IsInstalled) _trjBg.gameObject.SetActive(false);
 
             VectorResources.CreateButton("AscBtn", root, "ASC", 8.6f, () => _launchPopup?.Toggle(), out _ascBg, out _ascLbl);
             VectorResources.SetTopLeft(_ascBg.rectTransform, 266f, 5f, 48f, 20f);
@@ -165,6 +221,15 @@ namespace VectorHUD.Widgets
             _gBar.rectTransform.anchoredPosition = Vector2.zero;
             _gBar.rectTransform.sizeDelta = new Vector2(0f, 2f);
 
+            // Predicted Reentry Peak-G tick mark overlaid on G-meter (auto-hides when no atmospheric impact!)
+            _gPeakTick = VectorResources.CreatePanel("GPeakTick", gTrack.transform, VectorResources.Amber, Color.clear, 0f);
+            _gPeakTick.rectTransform.anchorMin = new Vector2(0.5f, 0f);
+            _gPeakTick.rectTransform.anchorMax = new Vector2(0.5f, 0f);
+            _gPeakTick.rectTransform.pivot = new Vector2(0.5f, 0.5f);
+            _gPeakTick.rectTransform.anchoredPosition = new Vector2(0f, 0f);
+            _gPeakTick.rectTransform.sizeDelta = new Vector2(11f, 2f);
+            _gPeakTick.gameObject.SetActive(false);
+
             _gVal = VectorResources.CreateText("GVal", np, "1.0", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Center, FontStyles.Bold);
             VectorResources.SetTopLeft(_gVal.rectTransform, 245f, 176f, 38f, 15f);
 
@@ -181,17 +246,41 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_railPaneRt, 287f, 31f, 93f, 237f);
             Transform rp = railPane.transform;
 
-            string[] labels = { "HOLD", "PRO", "RET", "NML", "ANM", "RAD+", "RAD-", "TGT", "ATGT", "NODE", "ATT" };
+            string[] names = { "HOLD", "PRO", "RET", "NML", "ANM", "RAD+", "RAD-", "TGT", "ATGT", "NODE", "ATT" };
+            VectorGlyphType[] glyphs =
+            {
+                VectorGlyphType.SasHold,
+                VectorGlyphType.SasPrograde, VectorGlyphType.SasRetrograde,
+                VectorGlyphType.SasNormal,   VectorGlyphType.SasAntiNormal,
+                VectorGlyphType.SasRadialOut, VectorGlyphType.SasRadialIn,
+                VectorGlyphType.SasTarget,   VectorGlyphType.SasAntiTarget,
+                VectorGlyphType.SasManeuver, VectorGlyphType.None
+            };
+
             for (int i = 0; i < _gCmds.Length; i++)
             {
                 GuidanceCommand cmd = _gCmds[i];
-                VectorResources.CreateButton("G_" + labels[i], rp, labels[i], i == 0 ? 9f : 8.5f, () => OnGuidanceClick(cmd), out _gBgs[i], out _gLbls[i]);
                 if (i == 0)
                 {
+                    VectorResources.CreateButton("G_" + names[i], rp, "HOLD", 9f, () => OnGuidanceClick(cmd), out _gBgs[i], out _gLbls[i]);
+                    _gBgs[i].Glyph = glyphs[i];
+                    _gBgs[i].GlyphColor = VectorResources.Fg2;
+                    _gBgs[i].GlyphOffset = new Vector2(-20f, 0f);
+                    VectorResources.Stretch(_gLbls[i].rectTransform, 27f, 0f, 4f, 0f);
                     VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f, 5f, 81f, 30f);
+                }
+                else if (glyphs[i] != VectorGlyphType.None)
+                {
+                    // Pure-vector AA icon button (zero child TMP / batches cleanly with button geometry!)
+                    VectorResources.CreateIconButton("G_" + names[i], rp, glyphs[i], () => OnGuidanceClick(cmd), out _gBgs[i]);
+                    _gLbls[i] = null;
+                    int r = (i - 1) / 2;
+                    int c = (i - 1) % 2;
+                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f + c * 42f, 39f + r * 38f, 39f, 34f);
                 }
                 else
                 {
+                    VectorResources.CreateButton("G_" + names[i], rp, names[i], 8.5f, () => OnGuidanceClick(cmd), out _gBgs[i], out _gLbls[i]);
                     int r = (i - 1) / 2;
                     int c = (i - 1) % 2;
                     VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f + c * 42f, 39f + r * 38f, 39f, 34f);
@@ -199,9 +288,9 @@ namespace VectorHUD.Widgets
             }
 
             // BOTTOM BAR: RCS / BRK / GEAR / LGHT + Slide-to-Abort
-            var botBg = VectorResources.CreatePanel("BotBar", root, new Color(0.024f, 0.031f, 0.043f, 0.65f), VectorResources.Line, 1f);
-            botBg.BorderBottom = false; botBg.BorderLeft = false; botBg.BorderRight = false;
-            VectorResources.SetTopLeft(botBg.rectTransform, 0f, 268f, 380f, 32f);
+            _botBg = VectorResources.CreatePanel("BotBar", root, new Color(0.024f, 0.031f, 0.043f, 0.65f), VectorResources.Line, 1f);
+            _botBg.BorderBottom = false; _botBg.BorderLeft = false; _botBg.BorderRight = false;
+            VectorResources.SetTopLeft(_botBg.rectTransform, 0f, 268f, 380f, 32f);
 
             VectorResources.CreateButton("RCS", root, "RCS", 8.5f, () => ToggleActionGroup(KSPActionGroup.RCS), out _rcsBg, out _rcsLbl);
             VectorResources.SetTopLeft(_rcsBg.rectTransform, 8f, 273f, 40f, 22f);
@@ -421,6 +510,23 @@ namespace VectorHUD.Widgets
             _navBall.SetVerticesDirty();
         }
 
+        public void SetBoxOpacity(float opacity)
+        {
+            if (_botBg == null) return;
+            float op = Mathf.Clamp01(opacity);
+            Color fill = new Color(0.024f, 0.031f, 0.043f, 0.65f * op);
+            Color border = op <= 0.01f
+                ? Color.clear
+                : new Color(VectorResources.Line.r, VectorResources.Line.g, VectorResources.Line.b,
+                    VectorResources.Line.a * Mathf.Lerp(0.35f, 1f, op));
+            if (_botBg.FillColor != fill || _botBg.BorderColor != border)
+            {
+                _botBg.FillColor = fill;
+                _botBg.BorderColor = border;
+                _botBg.SetVerticesDirty();
+            }
+        }
+
         private void ApplySideLayout(bool flippedLeft)
         {
             if (flippedLeft)
@@ -432,7 +538,9 @@ namespace VectorHUD.Widgets
 
                 VectorResources.SetTopLeft(_guidBg.rectTransform, 8f, 5f, 54f, 20f);
                 VectorResources.SetTopLeft(_ascBg.rectTransform, 66f, 5f, 48f, 20f);
-                VectorResources.SetTopLeft(_velVal.rectTransform, 118f, 2f, 206f, 26f);
+                VectorResources.SetTopLeft(_trjBg.rectTransform, 118f, 5f, 46f, 20f);
+                bool hasTrj = _trj != null && _trj.IsInstalled;
+                VectorResources.SetTopLeft(_velVal.rectTransform, hasTrj ? 166f : 118f, 2f, hasTrj ? 158f : 206f, 26f);
                 VectorResources.SetTopLeft(_frameBg.rectTransform, 328f, 5f, 44f, 20f);
 
                 VectorResources.SetTopLeft(_attCloseBg.rectTransform, 7f, 6f, 20f, 20f);
@@ -446,7 +554,9 @@ namespace VectorHUD.Widgets
                 VectorResources.SetTopLeft(_railPaneRt, 287f, 31f, 93f, 237f);
 
                 VectorResources.SetTopLeft(_frameBg.rectTransform, 8f, 5f, 44f, 20f);
-                VectorResources.SetTopLeft(_velVal.rectTransform, 56f, 2f, 206f, 26f);
+                bool hasTrj = _trj != null && _trj.IsInstalled;
+                VectorResources.SetTopLeft(_velVal.rectTransform, 54f, 2f, hasTrj ? 158f : 208f, 26f);
+                VectorResources.SetTopLeft(_trjBg.rectTransform, 216f, 5f, 46f, 20f);
                 VectorResources.SetTopLeft(_ascBg.rectTransform, 266f, 5f, 48f, 20f);
                 VectorResources.SetTopLeft(_guidBg.rectTransform, 318f, 5f, 54f, 20f);
 
@@ -459,6 +569,11 @@ namespace VectorHUD.Widgets
         public void UpdateFrame(Vessel v)
         {
             if (v == null || !Frame.gameObject.activeInHierarchy) return;
+            if (v.id != _lastVesselId)
+            {
+                _lastVesselId = v.id;
+                if (_trjGuidActive) DisengageTrjGuidance(false);
+            }
 
             // Compute surface basis (Up, North, East) & vessel basis (Nose, Right, Dorsal)
             Vector3 up = (v.CoM - v.mainBody.position).normalized;
@@ -573,6 +688,74 @@ namespace VectorHUD.Widgets
             }
             else _navBall.PlanGhost.Valid = false;
 
+            // Keep Trajectories telemetry fresh even if Altimetry is hidden (internally rate-limited at 12.5 Hz)
+            _trj?.Poll(v);
+
+            // Trajectories native Vector NavBall entry guidance markers (Planned reference + Corrected steering)
+            bool showTrajMarkers = _trj != null && _trj.IsInstalled && _trj.HasNavGuidance &&
+                                   (_trjGuidActive || _trj.HasTarget || _trj.DisplayTrajectories || (_reentryPopup != null && _reentryPopup.IsOpen));
+            if (showTrajMarkers)
+            {
+                _navBall.TrajPlanned = new NavMarkerData { WorldDir = _trj.PlannedDir, Valid = _trj.PlannedDir.sqrMagnitude > 0.01f };
+                bool showCorrected = _trj.HasTarget && _trj.HasImpact && _trj.CorrectedDir.sqrMagnitude > 0.01f;
+                _navBall.TrajCorrected = new NavMarkerData { WorldDir = _trj.CorrectedDir, Valid = showCorrected };
+            }
+            else
+            {
+                _navBall.TrajPlanned.Valid = false;
+                _navBall.TrajCorrected.Valid = false;
+            }
+
+            // Live TRJ GUID auto-tracking: follows CorrectedDir (with Target) or PlannedDir (exact 4-band AoA/HRZ Descent Profile!)
+            // Feeds BOTH MechJeb2 SmartASS AND StarshipFlaps Precision Flap GNC simultaneously!
+            if (_trjGuidActive && Time.unscaledTime >= _nextTrjGuidTime)
+            {
+                _nextTrjGuidTime = Time.unscaledTime + 0.12f; // ~8 Hz smooth steering updates
+                if ((!_mj.HasVesselMechJeb && !HasStarshipFlapGncApi) || v.LandedOrSplashed || (_asc != null && _asc.IsEngaged))
+                {
+                    DisengageTrjGuidance(false);
+                }
+                else
+                {
+                    Vector3 steerDir = Vector3.zero;
+                    if (_trj != null && _trj.HasNavGuidance)
+                    {
+                        if (_trj.HasTarget && _trj.HasImpact && _trj.CorrectedDir.sqrMagnitude > 0.01f)
+                            steerDir = _trj.CorrectedDir.normalized;
+                        else if (_trj.PlannedDir.sqrMagnitude > 0.01f)
+                            steerDir = _trj.PlannedDir.normalized;
+                    }
+                    if (steerDir.sqrMagnitude <= 0.01f && _trj != null)
+                        _trj.TryComputeLocalPlannedDir(v, out steerDir);
+                    if (steerDir.sqrMagnitude <= 0.01f && v.srf_velocity.sqrMagnitude > 1.0)
+                        steerDir = (_trj != null && _trj.IsProgradeEntry) ? (Vector3)v.srf_velocity.normalized : -(Vector3)v.srf_velocity.normalized;
+
+                    if (steerDir.sqrMagnitude > 0.01f)
+                    {
+                        if (_mj.HasVesselMechJeb)
+                        {
+                            double trjPit = Mathf.Asin(Mathf.Clamp(Vector3.Dot(steerDir, up), -1f, 1f)) * Mathf.Rad2Deg;
+                            Vector3 hdgRef = Math.Abs(trjPit) > 88.5
+                                ? Vector3.ProjectOnPlane((Vector3)v.srf_velocity, up)
+                                : steerDir;
+                            if (hdgRef.sqrMagnitude < 1e-4f) hdgRef = north;
+                            double trjHdg = (Mathf.Atan2(Vector3.Dot(hdgRef, east), Vector3.Dot(hdgRef, north)) * Mathf.Rad2Deg + 360f) % 360f;
+                            _mj.ApplyGuidance(v, GuidanceCommand.SurfaceAtt, FlightGlobals.SpeedDisplayModes.Surface,
+                                trjHdg, trjPit, 0.0, lockRoll: true, resetPid: false, preferStockSas: false);
+                        }
+
+                        // Feed exact 3D nose + wings-level dorsal vector directly into StarshipFlaps Precision GNC!
+                        EnsureStarshipFlapApi();
+                        if (s_sfSetTarget != null)
+                        {
+                            Vector3 dorsalDes = Vector3.ProjectOnPlane(up, steerDir);
+                            if (dorsalDes.sqrMagnitude < 1e-4f) dorsalDes = -rt.forward;
+                            s_sfSetTarget(v, steerDir, dorsalDes.normalized, true, 0.45f);
+                        }
+                    }
+                }
+            }
+
             _navBall.SetOrientation(up, north, east, nose, right, dorsal);
 
             // Throttled 15 Hz text & gauge readouts (0 B GC via ZeroAllocFormatter)
@@ -593,26 +776,145 @@ namespace VectorHUD.Widgets
                 _fmt.Clear(); _fmt.AppendFixed(_curRol, 1, false, true); _fmt.Append('°'); _fmt.Commit(_rolVal);
 
                 float thr = Mathf.Clamp01(FlightInputHandler.state.mainThrottle);
-                _thrBar.rectTransform.sizeDelta = new Vector2(0f, Mathf.Max(2f, 152f * thr));
-                _thrBar.FillColor = VectorResources.Fg;
-                _thrBar.SetVerticesDirty();
+                float thrH = Mathf.Max(2f, 152f * thr);
+                if (Mathf.Abs(thrH - _lastThrH) > 0.15f)
+                {
+                    _lastThrH = thrH;
+                    _thrBar.rectTransform.sizeDelta = new Vector2(0f, thrH);
+                }
                 _fmt.Clear(); _fmt.AppendInt(Mathf.RoundToInt(thr * 100f)); _fmt.Append('%'); _fmt.Commit(_thrVal);
 
                 float gee = (float)v.geeForce;
-                float gFrac = Mathf.Clamp01(gee / 6f);
-                _gBar.rectTransform.sizeDelta = new Vector2(0f, Mathf.Max(2f, 152f * gFrac));
-                _gBar.FillColor = gee > 4.5f ? VectorResources.Danger : (gee > 3f ? VectorResources.Amber : VectorResources.Ok);
-                _gBar.SetVerticesDirty();
+                float gH = Mathf.Max(2f, 152f * Mathf.Clamp01(gee / 6f));
+                Color gCol = gee > 4.5f ? VectorResources.Danger : (gee > 3f ? VectorResources.Amber : VectorResources.Ok);
+                if (Mathf.Abs(gH - _lastGH) > 0.15f)
+                {
+                    _lastGH = gH;
+                    _gBar.rectTransform.sizeDelta = new Vector2(0f, gH);
+                }
+                if (_lastGCol != gCol)
+                {
+                    _lastGCol = gCol;
+                    _gBar.FillColor = gCol;
+                    _gBar.SetVerticesDirty();
+                }
                 _fmt.Clear(); _fmt.AppendFixed(gee, 1); _fmt.Commit(_gVal);
 
-                // Sync system button states
+                // Predicted Reentry Peak-G tick on G-meter (auto-hides when no atmospheric impact!)
+                bool showPeakG = _trj != null && _trj.IsInstalled && _trj.HasImpact && _trj.MaxGForce >= 0.5f;
+                if (_gPeakTick.gameObject.activeSelf != showPeakG)
+                    _gPeakTick.gameObject.SetActive(showPeakG);
+                if (showPeakG)
+                {
+                    float pY = 152f * Mathf.Clamp01(_trj.MaxGForce / 6f);
+                    if (Mathf.Abs(pY - _lastPeakGY) > 0.25f)
+                    {
+                        _lastPeakGY = pY;
+                        _gPeakTick.rectTransform.anchoredPosition = new Vector2(0f, pY);
+                    }
+                    Color pCol = _trj.MaxGForce > 5f ? VectorResources.Danger : (_trj.MaxGForce > 3f ? VectorResources.Amber : VectorResources.Accent);
+                    if (_gPeakTick.FillColor != pCol) { _gPeakTick.FillColor = pCol; _gPeakTick.SetVerticesDirty(); }
+                }
+
+                // Sync system button states (dirty-guarded -> 0 rebuilds in steady state)
                 SyncSysBtn(_rcsBg, _rcsLbl, v.ActionGroups[KSPActionGroup.RCS], VectorResources.Ok, VectorResources.OkFill);
                 SyncSysBtn(_brkBg, _brkLbl, v.ActionGroups[KSPActionGroup.Brakes], VectorResources.Amber, VectorResources.AmberFill);
                 SyncSysBtn(_gearBg, _gearLbl, v.ActionGroups[KSPActionGroup.Gear], VectorResources.Amber, VectorResources.AmberFill);
                 SyncSysBtn(_lghtBg, _lghtLbl, v.ActionGroups[KSPActionGroup.Light], VectorResources.Accent, VectorResources.AccentFill);
 
+                SyncStockSasState(v);
                 RefreshAscButtonVisual();
+                RefreshTrjButtonVisual();
             }
+        }
+
+        private bool UseStockSasBackend => _cfg.UseStockSasForGuidance || !_mj.HasVesselMechJeb;
+
+        private void SyncStockSasState(Vessel v)
+        {
+            if ((_asc != null && _asc.IsEngaged) || _trjGuidActive) return;
+
+            if (!UseStockSasBackend)
+            {
+                if (_lastAvailMask != -1)
+                {
+                    _lastAvailMask = -1;
+                    RefreshGuidanceStyles();
+                }
+                return;
+            }
+
+            bool sasOn = v.ActionGroups[KSPActionGroup.SAS];
+
+            // If ATT (SmartASS) is currently flying, only yield if pilot manually turned Stock SAS on (e.g. 'T' key)
+            if (_guidOn && _activeCmd == GuidanceCommand.SurfaceAtt)
+            {
+                if (sasOn)
+                {
+                    _mj.SetSmartAssOff();
+                    _isDamping = false;
+                    _dampLbl.text = string.Empty;
+                    Frame.SetWingOpen(false);
+                    _activeCmd = v.Autopilot != null ? MechJebBridge.MapFromStockSasMode(v.Autopilot.Mode) : GuidanceCommand.Hold;
+                    _lastAvailMask = ComputeStockSasAvailMask(v);
+                    RefreshGuidanceStyles();
+                }
+                else
+                {
+                    int mask = ComputeStockSasAvailMask(v);
+                    if (mask != _lastAvailMask)
+                    {
+                        _lastAvailMask = mask;
+                        RefreshGuidanceStyles();
+                    }
+                }
+                return;
+            }
+
+            GuidanceCommand liveCmd = v.Autopilot != null
+                ? MechJebBridge.MapFromStockSasMode(v.Autopilot.Mode)
+                : GuidanceCommand.Hold;
+            int availMask = ComputeStockSasAvailMask(v);
+
+            if (sasOn != _guidOn || (sasOn && liveCmd != _activeCmd) || availMask != _lastAvailMask)
+            {
+                _guidOn = sasOn;
+                if (sasOn) _activeCmd = liveCmd;
+                _lastAvailMask = availMask;
+                RefreshGuidanceStyles();
+            }
+        }
+
+        private int ComputeStockSasAvailMask(Vessel v)
+        {
+            if (v?.Autopilot == null) return 0x7FF;
+            int mask = 0;
+            for (int i = 0; i < _gCmds.Length; i++)
+            {
+                if (_gCmds[i] == GuidanceCommand.SurfaceAtt)
+                {
+                    if (_mj.HasVesselMechJeb) mask |= (1 << i);
+                    continue;
+                }
+                if (v.Autopilot.CanSetMode(MechJebBridge.MapStockSasMode(_gCmds[i])))
+                    mask |= (1 << i);
+            }
+            return mask;
+        }
+
+        public void OnGuidanceBackendChanged(Vessel v)
+        {
+            if (v != null && _guidOn && _activeCmd != GuidanceCommand.SurfaceAtt && (_asc == null || !_asc.IsEngaged))
+            {
+                _mj.ApplyGuidance(v, _activeCmd, FlightGlobals.speedDisplayMode, _appHdg, _appPit, _appRol, _lockRoll, true, _cfg.UseStockSasForGuidance);
+                if (UseStockSasBackend && v.Autopilot != null)
+                {
+                    _guidOn = v.ActionGroups[KSPActionGroup.SAS];
+                    if (_guidOn) _activeCmd = MechJebBridge.MapFromStockSasMode(v.Autopilot.Mode);
+                }
+            }
+            _lastAvailMask = UseStockSasBackend && v != null ? ComputeStockSasAvailMask(v) : -1;
+            RefreshGuidanceStyles();
         }
 
         private void RefreshAscButtonVisual()
@@ -622,36 +924,122 @@ namespace VectorHUD.Widgets
             bool timed = _asc != null && _asc.IsTimedLaunch;
             bool open = _launchPopup != null && _launchPopup.IsOpen;
 
+            Color icoCol;
             if (timed)
             {
                 VectorResources.SetButtonStyle(_ascBg, _ascLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-                _ascIcon.GlyphColor = VectorResources.Amber;
+                icoCol = VectorResources.Amber;
             }
             else if (engaged)
             {
                 VectorResources.SetButtonStyle(_ascBg, _ascLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
-                _ascIcon.GlyphColor = VectorResources.Ok;
+                icoCol = VectorResources.Ok;
             }
             else if (open)
             {
                 VectorResources.SetButtonStyle(_ascBg, _ascLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
-                _ascIcon.GlyphColor = VectorResources.Accent;
+                icoCol = VectorResources.Accent;
             }
             else
             {
                 VectorResources.SetButtonStyle(_ascBg, _ascLbl, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
-                _ascIcon.GlyphColor = VectorResources.Fg2;
+                icoCol = VectorResources.Fg2;
             }
-            _ascIcon.SetVerticesDirty();
+            if (_ascIcon.GlyphColor != icoCol)
+            {
+                _ascIcon.GlyphColor = icoCol;
+                _ascIcon.SetVerticesDirty();
+            }
 
             if (engaged)
             {
-                _guidLbl.text = "ASC";
+                if (_guidLbl.text != "ASC") _guidLbl.text = "ASC";
                 VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
             }
-            else if (_guidLbl.text == "ASC")
+            else if (_trjGuidActive)
+            {
+                if (_guidLbl.text != "TRJ") _guidLbl.text = "TRJ";
+                VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
+            }
+            else if (_guidLbl.text == "ASC" || _guidLbl.text == "TRJ")
             {
                 RefreshGuidanceStyles();
+            }
+        }
+
+        public void ToggleTrjGuidance()
+        {
+            if (_trjGuidActive)
+            {
+                DisengageTrjGuidance(true);
+                return;
+            }
+            if (!CanUseTrjGuid) return;
+            if (_asc != null && _asc.IsEngaged) _asc.Disengage();
+            _isDamping = false;
+            _dampLbl.text = string.Empty;
+            Frame.SetWingOpen(false);
+            _trjGuidActive = true;
+            _guidOn = true;
+            _nextTrjGuidTime = 0f;
+            RefreshAscButtonVisual();
+            RefreshTrjButtonVisual();
+            OnTrjGuidChanged?.Invoke();
+        }
+
+        public void DisengageTrjGuidance(bool turnGuidanceOff = false)
+        {
+            if (!_trjGuidActive) return;
+            _trjGuidActive = false;
+            EnsureStarshipFlapApi();
+            s_sfClearTarget?.Invoke(FlightGlobals.ActiveVessel);
+            if (turnGuidanceOff)
+            {
+                _guidOn = false;
+                _mj.ApplyGuidance(FlightGlobals.ActiveVessel, GuidanceCommand.Off, FlightGlobals.speedDisplayMode);
+            }
+            RefreshGuidanceStyles();
+            RefreshTrjButtonVisual();
+            OnTrjGuidChanged?.Invoke();
+        }
+
+        private void RefreshTrjButtonVisual()
+        {
+            if (_trjBg == null || !_trjBg.gameObject.activeSelf) return;
+            bool open = _reentryPopup != null && _reentryPopup.IsOpen;
+            bool disp = _trj != null && _trj.DisplayTrajectories;
+            bool hasTgt = _trj != null && _trj.HasTarget && _trj.HasImpact;
+
+            Color icoCol;
+            if (open)
+            {
+                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
+                icoCol = VectorResources.Accent;
+            }
+            else if (_trjGuidActive)
+            {
+                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
+                icoCol = VectorResources.Ok;
+            }
+            else if (hasTgt)
+            {
+                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
+                icoCol = VectorResources.Amber;
+            }
+            else if (disp)
+            {
+                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
+                icoCol = VectorResources.Ok;
+            }
+            else
+            {
+                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
+                icoCol = VectorResources.Fg2;
+            }
+            if (_trjIcon.GlyphColor != icoCol)
+            {
+                _trjIcon.GlyphColor = icoCol;
+                _trjIcon.SetVerticesDirty();
             }
         }
 
@@ -671,6 +1059,11 @@ namespace VectorHUD.Widgets
 
         private void ToggleGuidMaster()
         {
+            if (_trjGuidActive)
+            {
+                DisengageTrjGuidance(true);
+                return;
+            }
             _guidOn = !_guidOn;
             _isDamping = false;
             _dampLbl.text = string.Empty;
@@ -682,7 +1075,12 @@ namespace VectorHUD.Widgets
             }
             else
             {
-                _mj.ApplyGuidance(v, _activeCmd, FlightGlobals.speedDisplayMode, _appHdg, _appPit, _appRol, _lockRoll);
+                _mj.ApplyGuidance(v, _activeCmd, FlightGlobals.speedDisplayMode, _appHdg, _appPit, _appRol, _lockRoll, true, _cfg.UseStockSasForGuidance);
+                if (UseStockSasBackend && _activeCmd != GuidanceCommand.SurfaceAtt && v?.Autopilot != null)
+                {
+                    _guidOn = v.ActionGroups[KSPActionGroup.SAS];
+                    if (_guidOn) _activeCmd = MechJebBridge.MapFromStockSasMode(v.Autopilot.Mode);
+                }
             }
             RefreshGuidanceStyles();
         }
@@ -691,11 +1089,12 @@ namespace VectorHUD.Widgets
         {
             Vessel v = FlightGlobals.ActiveVessel;
             if (_asc != null && _asc.IsEngaged) _asc.Disengage();
-            _guidOn = true;
-            _activeCmd = cmd;
+            if (_trjGuidActive) DisengageTrjGuidance(false);
 
             if (cmd == GuidanceCommand.SurfaceAtt)
             {
+                _guidOn = true;
+                _activeCmd = cmd;
                 Frame.SetWingOpen(true);
                 _pilotOverrodeDamping = false;
                 float omegaDeg = v != null ? v.angularVelocity.magnitude * Mathf.Rad2Deg : 0f;
@@ -704,7 +1103,8 @@ namespace VectorHUD.Widgets
                     _isDamping = true;
                     _calmTimer = 0f;
                     _dampElapsed = 0f;
-                    _mj.ApplyGuidance(v, GuidanceCommand.Hold, FlightGlobals.speedDisplayMode);
+                    // SmartASS damping before SmartASS Surface capture (ATT always uses SmartASS)
+                    _mj.ApplyGuidance(v, GuidanceCommand.Hold, FlightGlobals.speedDisplayMode, preferStockSas: false);
                 }
                 else
                 {
@@ -714,15 +1114,30 @@ namespace VectorHUD.Widgets
                     _attPit = _appPit = Math.Round(_curPit, 1);
                     _attRol = _appRol = Math.Round(_curRol, 1);
                     SyncAttVisuals();
-                    _mj.ApplyGuidance(v, GuidanceCommand.SurfaceAtt, FlightGlobals.speedDisplayMode, _appHdg, _appPit, _appRol, _lockRoll, true);
+                    _mj.ApplyGuidance(v, GuidanceCommand.SurfaceAtt, FlightGlobals.speedDisplayMode, _appHdg, _appPit, _appRol, _lockRoll, true, preferStockSas: false);
                 }
             }
             else
             {
+                // When KSP Stock SAS mode is enabled, ignore clicks on modes unavailable to this vessel/pilot
+                if (UseStockSasBackend && cmd != GuidanceCommand.Hold && v?.Autopilot != null)
+                {
+                    if (!v.Autopilot.CanSetMode(MechJebBridge.MapStockSasMode(cmd)))
+                        return;
+                }
+
+                _guidOn = true;
+                _activeCmd = cmd;
                 _isDamping = false;
                 _dampLbl.text = string.Empty;
                 Frame.SetWingOpen(false);
-                _mj.ApplyGuidance(v, cmd, FlightGlobals.speedDisplayMode);
+                _mj.ApplyGuidance(v, cmd, FlightGlobals.speedDisplayMode, preferStockSas: _cfg.UseStockSasForGuidance);
+
+                if (UseStockSasBackend && v?.Autopilot != null)
+                {
+                    _guidOn = v.ActionGroups[KSPActionGroup.SAS];
+                    if (_guidOn) _activeCmd = MechJebBridge.MapFromStockSasMode(v.Autopilot.Mode);
+                }
             }
 
             RefreshGuidanceStyles();
@@ -883,15 +1298,30 @@ namespace VectorHUD.Widgets
 
         private void RefreshGuidanceStyles()
         {
-            _guidLbl.text = _guidOn ? "GUID" : "OFF";
-            VectorResources.SetButtonStyle(_guidBg, _guidLbl,
-                _guidOn ? VectorResources.AccentFill : VectorResources.WellBg,
-                _guidOn ? VectorResources.Accent : VectorResources.Line,
-                _guidOn ? VectorResources.Accent : VectorResources.FgMuted);
+            bool stockMode = UseStockSasBackend;
+            bool isAttSmartAss = _guidOn && _activeCmd == GuidanceCommand.SurfaceAtt;
+
+            if (!_guidOn)
+            {
+                _guidLbl.text = "OFF";
+                VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.WellBg, VectorResources.Line, VectorResources.FgMuted);
+            }
+            else if (isAttSmartAss && stockMode)
+            {
+                _guidLbl.text = "ATT";
+                VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
+            }
+            else
+            {
+                _guidLbl.text = stockMode ? "SAS" : "GUID";
+                VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
+            }
 
             for (int i = 0; i < _gCmds.Length; i++)
             {
                 bool active = _guidOn && _activeCmd == _gCmds[i];
+                bool available = !stockMode || _lastAvailMask < 0 || (_lastAvailMask & (1 << i)) != 0;
+
                 Color acc = VectorResources.Accent;
                 if (_gCmds[i] == GuidanceCommand.Prograde || _gCmds[i] == GuidanceCommand.Retrograde) acc = VectorResources.Ok;
                 else if (_gCmds[i] == GuidanceCommand.Normal || _gCmds[i] == GuidanceCommand.AntiNormal) acc = VectorResources.Normal;
@@ -899,8 +1329,19 @@ namespace VectorHUD.Widgets
                 else if (_gCmds[i] == GuidanceCommand.Target || _gCmds[i] == GuidanceCommand.AntiTarget) acc = VectorResources.TargetPink;
                 else if (_gCmds[i] == GuidanceCommand.Node || _gCmds[i] == GuidanceCommand.SurfaceAtt) acc = VectorResources.Amber;
 
-                if (active) VectorResources.SetButtonStyle(_gBgs[i], _gLbls[i], new Color(acc.r, acc.g, acc.b, 0.16f), acc, acc);
-                else VectorResources.SetButtonStyle(_gBgs[i], _gLbls[i], VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
+                if (active)
+                {
+                    VectorResources.SetIconButtonStyle(_gBgs[i], _gLbls[i], new Color(acc.r, acc.g, acc.b, 0.16f), acc, acc);
+                }
+                else if (!available)
+                {
+                    VectorResources.SetIconButtonStyle(_gBgs[i], _gLbls[i], VectorResources.WellBg, VectorResources.LineSoft,
+                        new Color(VectorResources.FgDim.r, VectorResources.FgDim.g, VectorResources.FgDim.b, 0.45f));
+                }
+                else
+                {
+                    VectorResources.SetIconButtonStyle(_gBgs[i], _gLbls[i], VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
+                }
             }
         }
 

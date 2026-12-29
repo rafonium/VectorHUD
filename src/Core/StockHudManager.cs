@@ -48,7 +48,7 @@ namespace VectorHUD.Core
 
         private float _nextEnforceTime;
 
-        public void Apply(VectorHudSettings cfg, MechJebBridge mj = null, FmrsBridge fmrs = null)
+        public void Apply(VectorHudSettings cfg, MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null, TwpBridge twp = null)
         {
             if (cfg == null) return;
 
@@ -119,6 +119,15 @@ namespace VectorHUD.Core
 
                 // 10. Optional FMRS Native IMGUI Window (keeps FMRS background save-branching & recovery 100% active!)
                 fmrs?.SetStockUiHidden(cfg.HideFmrsUi);
+
+                // 11. Optional Legacy Trajectories DialogGUI & Stock NavBall Sprites (keeps calculation & VectorHUD NavBall alive!)
+                trj?.EnforceLegacyUiHidden(cfg.HideTrajectoriesUi, cfg.HideStockNavBall);
+
+                // 12. Suppress FAR's stock SpeedDisplay text overwrite when VectorHUD replaces the Stock NavBall
+                far?.SetAirspeedDisplaySuppressed(cfg.HideStockNavBall);
+
+                // 13. Optional TransferWindowPlanner legacy IMGUI window (keeps TWP LambertSolver & 3D Map Overlays active!)
+                twp?.SetStockUiHidden(cfg.HideTwpUi);
             }
             catch (Exception ex)
             {
@@ -130,14 +139,14 @@ namespace VectorHUD.Core
         /// Lightweight 2 Hz guard ensuring KSP UIPanelTransitions or newly spawned 3D markers /
         /// KER SectionWindows do not re-expose hidden elements.
         /// </summary>
-        public void Enforce(VectorHudSettings cfg, MechJebBridge mj = null, FmrsBridge fmrs = null)
+        public void Enforce(VectorHudSettings cfg, MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null, TwpBridge twp = null)
         {
             if (Time.unscaledTime < _nextEnforceTime) return;
             _nextEnforceTime = Time.unscaledTime + 0.5f;
-            Apply(cfg, mj, fmrs);
+            Apply(cfg, mj, fmrs, trj, far, twp);
         }
 
-        public void RestoreAll(MechJebBridge mj = null, FmrsBridge fmrs = null)
+        public void RestoreAll(MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null)
         {
             foreach (var entry in _managed.Values)
             {
@@ -173,6 +182,8 @@ namespace VectorHUD.Core
             try { RestoreBetterTimeWarp(); } catch { }
             try { mj?.RestoreStockMenu(); } catch { }
             try { fmrs?.RestoreStockUi(); } catch { }
+            try { trj?.RestoreLegacyUi(); } catch { }
+            try { far?.RestoreAirspeedDisplay(); } catch { }
         }
 
         private void ResolveBtwTypesOnce()

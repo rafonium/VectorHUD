@@ -154,6 +154,11 @@ namespace VectorHUD.Core
         public void FormatDurationCompact(double seconds, bool prefixTMinus = false)
         {
             Clear();
+            AppendDurationCompact(seconds, prefixTMinus);
+        }
+
+        public void AppendDurationCompact(double seconds, bool prefixTMinus = false)
+        {
             if (double.IsNaN(seconds) || double.IsInfinity(seconds))
             {
                 Append("--");

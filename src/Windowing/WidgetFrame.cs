@@ -49,6 +49,7 @@ namespace VectorHUD.Windowing
         private bool _wingFlippedLeft;
         private bool _pointerInside;
         private string _lockId;
+        private float _boxOpacity = 1f;
 
         // Home position (top-left anchoredPosition, saved to layouts.cfg) vs temporary push-aside offset
         private Vector2 _homePos;
@@ -294,6 +295,7 @@ namespace VectorHUD.Windowing
         public void ApplyLayout(WidgetLayoutEntry entry, float masterScale = 1f)
         {
             if (entry == null) return;
+            float prevScale = Scale;
             Scale = Mathf.Clamp(entry.Scale * masterScale, 0.70f, 1.35f);
             RootRect.localScale = new Vector3(Scale, Scale, 1f);
             _homePos = new Vector2(entry.X, -entry.Y);
@@ -307,6 +309,8 @@ namespace VectorHUD.Windowing
                 RefreshDynamicWingSide(true);
                 SetWingOpen(entry.WingOpen);
             }
+            if (Mathf.Abs(Scale - prevScale) > 0.005f)
+                RefreshScaledVectorGraphics();
             RefreshAllDynamicSides();
             ResolveAllWingCollisions();
         }
@@ -354,18 +358,69 @@ namespace VectorHUD.Windowing
             }
             else
             {
-                _coreBg.BorderColor = VectorResources.Line;
+                Color border = ComputeBoxBorderColor();
+                _coreBg.BorderColor = border;
                 _coreBg.BorderLeft = true;
                 _coreBg.BorderRight = true;
                 _coreBg.SetVerticesDirty();
 
                 if (_wingBg != null)
                 {
-                    _wingBg.BorderColor = VectorResources.Line;
+                    _wingBg.BorderColor = border;
                     _wingBg.BorderLeft = _wingFlippedLeft;
                     _wingBg.BorderRight = !_wingFlippedLeft;
                     _wingBg.SetVerticesDirty();
                 }
+            }
+        }
+
+        private Color ComputeBoxBorderColor()
+        {
+            if (_boxOpacity <= 0.01f) return Color.clear;
+            return new Color(VectorResources.Line.r, VectorResources.Line.g, VectorResources.Line.b,
+                VectorResources.Line.a * Mathf.Lerp(0.35f, 1f, _boxOpacity));
+        }
+
+        /// <summary>
+        /// Adjusts ONLY the module box background/border opacity (never affects buttons, text, numbers, or icons).
+        /// Lightweight dirty-checked update (0 B GC, 0 per-frame cost).
+        /// </summary>
+        public void SetBoxOpacity(float opacity)
+        {
+            float clamped = Mathf.Clamp01(opacity);
+            if (Mathf.Abs(clamped - _boxOpacity) < 0.002f) return;
+            _boxOpacity = clamped;
+
+            Color coreFill = new Color(VectorResources.PanelBg.r, VectorResources.PanelBg.g, VectorResources.PanelBg.b,
+                VectorResources.PanelBg.a * _boxOpacity);
+            Color border = IsEditMode ? VectorResources.Accent : ComputeBoxBorderColor();
+
+            if (_coreBg != null && (_coreBg.FillColor != coreFill || _coreBg.BorderColor != border))
+            {
+                _coreBg.FillColor = coreFill;
+                _coreBg.BorderColor = border;
+                _coreBg.SetVerticesDirty();
+            }
+
+            if (_wingBg != null)
+            {
+                Color wingFill = new Color(VectorResources.WingBg.r, VectorResources.WingBg.g, VectorResources.WingBg.b,
+                    VectorResources.WingBg.a * _boxOpacity);
+                if (_wingBg.FillColor != wingFill || _wingBg.BorderColor != border)
+                {
+                    _wingBg.FillColor = wingFill;
+                    _wingBg.BorderColor = border;
+                    _wingBg.SetVerticesDirty();
+                }
+            }
+        }
+
+        public static void SetAllBoxOpacity(float opacity)
+        {
+            for (int i = 0; i < ActiveFrames.Count; i++)
+            {
+                if (ActiveFrames[i] != null)
+                    ActiveFrames[i].SetBoxOpacity(opacity);
             }
         }
 
@@ -420,13 +475,35 @@ namespace VectorHUD.Windowing
 
         internal void SetScale(float newScale)
         {
+            float prevScale = Scale;
             Scale = Mathf.Clamp(newScale, 0.72f, 1.30f);
             RootRect.localScale = new Vector3(Scale, Scale, 1f);
             ClampHomePosition();
             ApplyVisualPosition();
+            if (Mathf.Abs(Scale - prevScale) > 0.005f)
+                RefreshScaledVectorGraphics();
             RefreshAllDynamicSides();
             ResolveAllWingCollisions();
             OnGeometryChanged?.Invoke(this);
+        }
+
+        private void RefreshScaledVectorGraphics()
+        {
+            // Recalculates scale-adaptive analytical AA feather width ONLY when widget scale actually changes
+            var graphics = GetComponentsInChildren<MaskableGraphic>(true);
+            for (int i = 0; i < graphics.Length; i++)
+            {
+                MaskableGraphic g = graphics[i];
+                if (g is VectorRectGraphic vr)
+                {
+                    if (vr.Glyph != VectorGlyphType.None || vr.UseResizeGlyph)
+                        vr.SetVerticesDirty();
+                }
+                else if (g is VectorNavBallGraphic || g is VectorAttitudeDialGraphic || g is VectorAscentCurveGraphic)
+                {
+                    g.SetVerticesDirty();
+                }
+            }
         }
 
         internal float TotalVisibleWidth()

@@ -22,12 +22,16 @@ namespace VectorHUD.Widgets
         private readonly StockHudManager _stock;
         private readonly MechJebBridge _mj;
         private readonly FmrsBridge _fmrs;
+        private readonly TrajectoriesBridge _trj;
+        private readonly FarBridge _far;
+        private readonly TwpBridge _twp;
         private readonly AppLauncherBridge _apps;
         private readonly Func<HudSceneProfile> _getProfile;
         private readonly Func<bool> _getEditMode;
         private readonly Action<bool> _setEditMode;
         private readonly Action _onLayoutReset;
         private readonly Action _onStyleOrVisibilityChanged;
+        private readonly Action<float> _onBoxOpacityChanged;
 
         private PopupFrame _settingsPopup;
         private PopupFrame _appsPopup;
@@ -40,8 +44,8 @@ namespace VectorHUD.Widgets
         // LAYOUT controls
         private VectorRectGraphic _lockBg, _editBg, _snapBg;
         private TextMeshProUGUI _lockLbl, _editLbl, _snapLbl, _profileLbl;
-        private readonly VectorRectGraphic[] _stockBgs = new VectorRectGraphic[10];
-        private readonly TextMeshProUGUI[] _stockLbls = new TextMeshProUGUI[10];
+        private readonly VectorRectGraphic[] _stockBgs = new VectorRectGraphic[12];
+        private readonly TextMeshProUGUI[] _stockLbls = new TextMeshProUGUI[12];
 
         // MODULES controls
         private readonly string[] _modIds = { "nav", "altimetry", "staging", "maneuver", "resources", "crew", "timewarp", "pinned" };
@@ -52,8 +56,11 @@ namespace VectorHUD.Widgets
         // STYLE controls
         private readonly VectorRectGraphic[] _themeBgs = new VectorRectGraphic[3];
         private readonly TextMeshProUGUI[] _themeLbls = new TextMeshProUGUI[3];
-        private VectorRectGraphic _fmtAutoBg, _fmtKspBg, _profOffBg, _profOnBg;
-        private TextMeshProUGUI _fmtAutoLbl, _fmtKspLbl, _profOffLbl, _profOnLbl;
+        private VectorRectGraphic _fmtAutoBg, _fmtKspBg, _guidMjBg, _guidSasBg, _profOffBg, _profOnBg;
+        private TextMeshProUGUI _fmtAutoLbl, _fmtKspLbl, _guidMjLbl, _guidSasLbl, _profOffLbl, _profOnLbl;
+        private Slider _opacitySlider;
+        private TextMeshProUGUI _opacityValLbl;
+        private VectorRectGraphic _opacityFill;
         private readonly float[] _scalePresets = { 0.85f, 0.95f, 1.00f, 1.10f, 1.20f };
         private readonly VectorRectGraphic[] _scaleBgs = new VectorRectGraphic[5];
         private readonly TextMeshProUGUI[] _scaleLbls = new TextMeshProUGUI[5];
@@ -78,23 +85,31 @@ namespace VectorHUD.Widgets
             StockHudManager stock,
             MechJebBridge mj,
             FmrsBridge fmrs,
+            TrajectoriesBridge trj,
+            FarBridge far,
+            TwpBridge twp,
             AppLauncherBridge apps,
             Func<HudSceneProfile> getProfile,
             Func<bool> getEditMode,
             Action<bool> setEditMode,
             Action onLayoutReset,
-            Action onStyleOrVisibilityChanged)
+            Action onStyleOrVisibilityChanged,
+            Action<float> onBoxOpacityChanged)
         {
             _cfg = cfg;
             _stock = stock;
             _mj = mj;
             _fmrs = fmrs;
+            _trj = trj;
+            _far = far;
+            _twp = twp;
             _apps = apps;
             _getProfile = getProfile;
             _getEditMode = getEditMode;
             _setEditMode = setEditMode;
             _onLayoutReset = onLayoutReset;
             _onStyleOrVisibilityChanged = onStyleOrVisibilityChanged;
+            _onBoxOpacityChanged = onBoxOpacityChanged;
 
             BuildSettingsPopup(canvasRoot);
             BuildAppLauncherPopup(canvasRoot);
@@ -131,6 +146,7 @@ namespace VectorHUD.Widgets
         private void BuildSettingsPopup(Transform canvasRoot)
         {
             _settingsPopup = PopupFrame.Create("Settings", canvasRoot, 388f, 286f, 26f, 28f);
+            _settingsPopup.OnClosed += () => _cfg.SaveAll();
 
             var title = VectorResources.CreateText("Title", _settingsPopup.HeaderRect, "VECTORHUD", 9f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
             VectorResources.SetTopLeft(title.rectTransform, 10f, 6f, 96f, 14f);
@@ -203,8 +219,8 @@ namespace VectorHUD.Widgets
             var sLbl = VectorResources.CreateText("SL", p, "HIDE STOCK & MOD UI", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
             VectorResources.SetTopLeft(sLbl.rectTransform, 2f, 62f, 180f, 16f);
 
-            string[] stockNames = { "NAVBALL", "ALTIMETER", "STAGING", "TIMEWARP", "PORTRAITS", "APP BAR", "MECHJEB", "KER HUD", "BETTERTW", "FMRS" };
-            for (int i = 0; i < 10; i++)
+            string[] stockNames = { "NAVBALL", "ALTIMETER", "STAGING", "TIMEWARP", "PORTRAITS", "APP BAR", "MECHJEB", "KER HUD", "BETTERTW", "FMRS", "TRAJ UI", "TWP UI" };
+            for (int i = 0; i < 12; i++)
             {
                 int idx = i;
                 int row = i / 3;
@@ -234,9 +250,9 @@ namespace VectorHUD.Widgets
 
         private void BuildStyleTab(Transform p)
         {
-            // NavBall Theme
+            // NavBall Theme (y = 4..28)
             var tLbl = VectorResources.CreateText("TL", p, "NAVBALL", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(tLbl.rectTransform, 2f, 10f, 80f, 16f);
+            VectorResources.SetTopLeft(tLbl.rectTransform, 2f, 8f, 84f, 16f);
 
             string[] tNames = { "SPACEX", "MATTE", "MONO" };
             for (int i = 0; i < 3; i++)
@@ -248,12 +264,12 @@ namespace VectorHUD.Widgets
                     _onStyleOrVisibilityChanged();
                     RefreshSettingsUI();
                 }, out _themeBgs[i], out _themeLbls[i]);
-                VectorResources.SetTopLeft(_themeBgs[i].rectTransform, 96f + i * 92f, 6f, 88f, 24f);
+                VectorResources.SetTopLeft(_themeBgs[i].rectTransform, 96f + i * 92f, 4f, 88f, 24f);
             }
 
-            // Altitude Format
+            // Altitude Format (y = 38..62)
             var aLbl = VectorResources.CreateText("AL", p, "ALTITUDE", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(aLbl.rectTransform, 2f, 48f, 80f, 16f);
+            VectorResources.SetTopLeft(aLbl.rectTransform, 2f, 42f, 84f, 16f);
 
             VectorResources.CreateButton("FmtAuto", p, "AUTO (m/km/Mm)", 8f, () =>
             {
@@ -261,7 +277,7 @@ namespace VectorHUD.Widgets
                 _onStyleOrVisibilityChanged();
                 RefreshSettingsUI();
             }, out _fmtAutoBg, out _fmtAutoLbl);
-            VectorResources.SetTopLeft(_fmtAutoBg.rectTransform, 96f, 44f, 134f, 24f);
+            VectorResources.SetTopLeft(_fmtAutoBg.rectTransform, 96f, 38f, 134f, 24f);
 
             VectorResources.CreateButton("FmtKsp", p, "STOCK (m/K/M)", 8f, () =>
             {
@@ -269,11 +285,11 @@ namespace VectorHUD.Widgets
                 _onStyleOrVisibilityChanged();
                 RefreshSettingsUI();
             }, out _fmtKspBg, out _fmtKspLbl);
-            VectorResources.SetTopLeft(_fmtKspBg.rectTransform, 234f, 44f, 134f, 24f);
+            VectorResources.SetTopLeft(_fmtKspBg.rectTransform, 234f, 38f, 134f, 24f);
 
-            // Global Scale
+            // Global Scale (y = 72..96)
             var scLbl = VectorResources.CreateText("ScL", p, "UI SCALE", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(scLbl.rectTransform, 2f, 86f, 80f, 16f);
+            VectorResources.SetTopLeft(scLbl.rectTransform, 2f, 76f, 84f, 16f);
 
             for (int i = 0; i < _scalePresets.Length; i++)
             {
@@ -284,18 +300,87 @@ namespace VectorHUD.Widgets
                     _onStyleOrVisibilityChanged();
                     RefreshSettingsUI();
                 }, out _scaleBgs[i], out _scaleLbls[i]);
-                VectorResources.SetTopLeft(_scaleBgs[i].rectTransform, 96f + i * 55f, 82f, 52f, 24f);
+                VectorResources.SetTopLeft(_scaleBgs[i].rectTransform, 96f + i * 55f, 72f, 52f, 24f);
             }
 
-            // Micro-Profiler toggle
+            // Module Box Opacity Slider (y = 106..130; affects ONLY module panel boxes, never buttons/text/icons!)
+            var opLbl = VectorResources.CreateText("OpL", p, "BOX OPACITY", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(opLbl.rectTransform, 2f, 110f, 88f, 16f);
+
+            var slGo = VectorResources.CreateUIObject("BoxOpacitySlider", p);
+            VectorResources.SetTopLeft(slGo.GetComponent<RectTransform>(), 96f, 110f, 224f, 16f);
+            var slTrack = VectorResources.CreatePanel("Track", slGo.transform, VectorResources.Surface2, VectorResources.Line, 1f, true);
+            VectorResources.Stretch(slTrack.rectTransform, 0f, 5f, 0f, 5f);
+
+            _opacityFill = VectorResources.CreatePanel("Fill", slTrack.transform, Color.clear, Color.clear, 0f, false);
+            _opacityFill.UseProgressFill = true;
+            _opacityFill.ProgressColor = VectorResources.Accent;
+            VectorResources.Stretch(_opacityFill.rectTransform, 1f, 1f, 1f, 1f);
+
+            var handleArea = VectorResources.CreateUIObject("HandleArea", slGo.transform);
+            VectorResources.Stretch(handleArea.GetComponent<RectTransform>(), 4f, 0f, 4f, 0f);
+            var handleImg = VectorResources.CreatePanel("Handle", handleArea.transform, VectorResources.Accent, VectorResources.WellBg, 1f, true);
+            handleImg.rectTransform.sizeDelta = new Vector2(8f, 14f);
+
+            _opacitySlider = slGo.AddComponent<Slider>();
+            _opacitySlider.minValue = 0f;
+            _opacitySlider.maxValue = 100f;
+            _opacitySlider.wholeNumbers = true;
+            _opacitySlider.handleRect = handleImg.rectTransform;
+            _opacitySlider.onValueChanged.AddListener(v =>
+            {
+                float op = Mathf.Clamp01(v * 0.01f);
+                _cfg.BoxOpacity = op;
+                SyncOpacitySliderVisual(op);
+                _onBoxOpacityChanged?.Invoke(op);
+            });
+
+            _opacityValLbl = VectorResources.CreateText("OpVal", p, "100%", 8.5f, VectorResources.Accent, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_opacityValLbl.rectTransform, 324f, 108f, 44f, 20f);
+
+            // Guidance Rail Backend (y = 140..164; SmartASS vs KSP Stock SAS; ATT always uses SmartASS)
+            var gLbl = VectorResources.CreateText("GL", p, "GUIDANCE", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(gLbl.rectTransform, 2f, 144f, 84f, 16f);
+
+            VectorResources.CreateButton("GuidMj", p, "SMARTASS (MJ)", 7.8f, () =>
+            {
+                _cfg.UseStockSasForGuidance = false;
+                _onStyleOrVisibilityChanged();
+                RefreshSettingsUI();
+            }, out _guidMjBg, out _guidMjLbl);
+            VectorResources.SetTopLeft(_guidMjBg.rectTransform, 96f, 140f, 134f, 24f);
+
+            VectorResources.CreateButton("GuidSas", p, "KSP SAS (ATT=MJ)", 7.6f, () =>
+            {
+                _cfg.UseStockSasForGuidance = true;
+                _onStyleOrVisibilityChanged();
+                RefreshSettingsUI();
+            }, out _guidSasBg, out _guidSasLbl);
+            VectorResources.SetTopLeft(_guidSasBg.rectTransform, 234f, 140f, 134f, 24f);
+
+            // Micro-Profiler toggle (y = 174..198)
             var prLbl = VectorResources.CreateText("PrL", p, "PROFILER", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(prLbl.rectTransform, 2f, 124f, 80f, 16f);
+            VectorResources.SetTopLeft(prLbl.rectTransform, 2f, 178f, 80f, 16f);
 
             VectorResources.CreateButton("PrOff", p, "OFF", 8f, () => { _cfg.ShowProfiler = false; RefreshSettingsUI(); }, out _profOffBg, out _profOffLbl);
-            VectorResources.SetTopLeft(_profOffBg.rectTransform, 96f, 120f, 64f, 24f);
+            VectorResources.SetTopLeft(_profOffBg.rectTransform, 96f, 174f, 64f, 24f);
 
             VectorResources.CreateButton("PrOn", p, "ON", 8f, () => { _cfg.ShowProfiler = true; RefreshSettingsUI(); }, out _profOnBg, out _profOnLbl);
-            VectorResources.SetTopLeft(_profOnBg.rectTransform, 164f, 120f, 64f, 24f);
+            VectorResources.SetTopLeft(_profOnBg.rectTransform, 164f, 174f, 64f, 24f);
+        }
+
+        private void SyncOpacitySliderVisual(float op)
+        {
+            int pct = Mathf.RoundToInt(Mathf.Clamp01(op) * 100f);
+            if (_opacitySlider != null && Mathf.RoundToInt(_opacitySlider.value) != pct)
+                _opacitySlider.SetValueWithoutNotify(pct);
+            if (_opacityValLbl != null)
+                _opacityValLbl.text = pct + "%";
+            if (_opacityFill != null && Mathf.Abs(_opacityFill.ProgressEnd - op) > 0.002f)
+            {
+                _opacityFill.ProgressEnd = op;
+                _opacityFill.SetVerticesDirty();
+            }
         }
 
         private void BuildAppLauncherPopup(Transform canvasRoot)
@@ -372,8 +457,10 @@ namespace VectorHUD.Widgets
                 case 7: _cfg.HideKerHud = !_cfg.HideKerHud; break;
                 case 8: _cfg.HideBetterTimeWarp = !_cfg.HideBetterTimeWarp; break;
                 case 9: _cfg.HideFmrsUi = !_cfg.HideFmrsUi; break;
+                case 10: _cfg.HideTrajectoriesUi = !_cfg.HideTrajectoriesUi; break;
+                case 11: _cfg.HideTwpUi = !_cfg.HideTwpUi; break;
             }
-            _stock.Apply(_cfg, _mj, _fmrs);
+            _stock.Apply(_cfg, _mj, _fmrs, _trj, _far, _twp);
             RefreshSettingsUI();
         }
 
@@ -396,9 +483,10 @@ namespace VectorHUD.Widgets
             {
                 _cfg.HideStockNavBall, _cfg.HideStockAltimeter, _cfg.HideStockStaging,
                 _cfg.HideStockTimeWarp, _cfg.HideStockCrewPortraits, _cfg.HideStockAppLauncher,
-                _cfg.HideMechJebMenu, _cfg.HideKerHud, _cfg.HideBetterTimeWarp, _cfg.HideFmrsUi
+                _cfg.HideMechJebMenu, _cfg.HideKerHud, _cfg.HideBetterTimeWarp, _cfg.HideFmrsUi,
+                _cfg.HideTrajectoriesUi, _cfg.HideTwpUi
             };
-            for (int i = 0; i < 10; i++)
+            for (int i = 0; i < 12; i++)
             {
                 bool on = stockFlags[i];
                 VectorResources.SetButtonStyle(_stockBgs[i], _stockLbls[i],
@@ -437,6 +525,12 @@ namespace VectorHUD.Widgets
                     on ? VectorResources.Accent : VectorResources.Line,
                     on ? VectorResources.Accent : VectorResources.Fg2);
             }
+
+            SyncOpacitySliderVisual(_cfg.BoxOpacity);
+
+            bool useSas = _cfg.UseStockSasForGuidance;
+            VectorResources.SetButtonStyle(_guidMjBg, _guidMjLbl, !useSas ? VectorResources.AccentFill : VectorResources.Surface1, !useSas ? VectorResources.Accent : VectorResources.Line, !useSas ? VectorResources.Accent : VectorResources.Fg2);
+            VectorResources.SetButtonStyle(_guidSasBg, _guidSasLbl, useSas ? VectorResources.OkFill : VectorResources.Surface1, useSas ? VectorResources.Ok : VectorResources.Line, useSas ? VectorResources.Ok : VectorResources.Fg2);
 
             VectorResources.SetButtonStyle(_profOffBg, _profOffLbl, !_cfg.ShowProfiler ? VectorResources.Fg : VectorResources.Surface1, VectorResources.Line, !_cfg.ShowProfiler ? VectorResources.WellBg : VectorResources.Fg2);
             VectorResources.SetButtonStyle(_profOnBg, _profOnLbl, _cfg.ShowProfiler ? VectorResources.OkFill : VectorResources.Surface1, _cfg.ShowProfiler ? VectorResources.Ok : VectorResources.Line, _cfg.ShowProfiler ? VectorResources.Ok : VectorResources.Fg2);

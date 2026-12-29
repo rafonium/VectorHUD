@@ -69,6 +69,27 @@ namespace VectorHUD.Integrations
         private MethodInfo _mMinTimeToPlane;
         private MethodInfo _mTimeToPlane;
 
+        // Soft-optional MechJebClassicApGuard compiled delegates (zero hard DLL dependency, zero alloc)
+        private delegate bool ApGuardTelemetryDelegate(
+            object classicAutopilot,
+            out bool isActive,
+            out bool isArmed,
+            out double pitchLiftDeg,
+            out double pitchFloorDeg,
+            out double signedTimeToAp,
+            out double targetTimeToAp);
+
+        private bool _apGuardInstalled;
+        private Func<bool> _getApGuardEnabled;
+        private Action<bool> _setApGuardEnabled;
+        private Func<bool> _getApGuardAutoTarget;
+        private Action<bool> _setApGuardAutoTarget;
+        private Func<double> _getApGuardManualTarget;
+        private Action<double> _setApGuardManualTarget;
+        private Func<double> _getApGuardMaxPitch;
+        private Action<double> _setApGuardMaxPitch;
+        private ApGuardTelemetryDelegate _getApGuardTelemetry;
+
         // Bound per-vessel instances
         private object _lastCore;
         private object _ascentSettings;
@@ -196,15 +217,31 @@ namespace VectorHUD.Integrations
                 _mTimeToPhaseAngle = tMenu?.GetMethod("TimeToPhaseAngle",
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance);
 
-                // Resolve MechJebLib.Functions.Astro for MinimumTimeToPlane & TimeToPlane
+                // Resolve MechJebLib.Functions.Astro and optional MechJebClassicApGuard.ApGuardApi
                 foreach (var la in AssemblyLoader.loadedAssemblies)
                 {
                     if (la.assembly == null) continue;
-                    Type tAstro = la.assembly.GetType("MechJebLib.Functions.Astro");
-                    if (tAstro != null)
+                    if (_mMinTimeToPlane == null)
                     {
-                        _mMinTimeToPlane = tAstro.GetMethod("MinimumTimeToPlane", BindingFlags.Public | BindingFlags.Static);
-                        _mTimeToPlane = tAstro.GetMethod("TimeToPlane", BindingFlags.Public | BindingFlags.Static);
+                        Type tAstro = la.assembly.GetType("MechJebLib.Functions.Astro");
+                        if (tAstro != null)
+                        {
+                            _mMinTimeToPlane = tAstro.GetMethod("MinimumTimeToPlane", BindingFlags.Public | BindingFlags.Static);
+                            _mTimeToPlane = tAstro.GetMethod("TimeToPlane", BindingFlags.Public | BindingFlags.Static);
+                        }
+                    }
+
+                    if (!_apGuardInstalled)
+                    {
+                        Type tApGuard = la.assembly.GetType("MechJebClassicApGuard.ApGuardApi");
+                        if (tApGuard != null)
+                        {
+                            BindApGuardApi(tApGuard);
+                        }
+                    }
+
+                    if (_mMinTimeToPlane != null && _apGuardInstalled)
+                    {
                         break;
                     }
                 }
@@ -536,6 +573,107 @@ namespace VectorHUD.Integrations
         {
             get { EnsureBound(); return GetEditableText(_guidance, _fGuidUllage); }
             set { EnsureBound(); SetEditableText(_guidance, _fGuidUllage, value); }
+        }
+
+        // --- Soft-Optional MechJebClassicApGuard Bridge (compiled delegates, 0 B/frame) ---
+        public bool IsApGuardInstalled
+        {
+            get
+            {
+                ResolveOnce();
+                return _apGuardInstalled;
+            }
+        }
+
+        public bool ApGuardEnabled
+        {
+            get { ResolveOnce(); return _getApGuardEnabled != null && _getApGuardEnabled(); }
+            set { ResolveOnce(); _setApGuardEnabled?.Invoke(value); }
+        }
+
+        public bool ApGuardAutoTarget
+        {
+            get { ResolveOnce(); return _getApGuardAutoTarget != null && _getApGuardAutoTarget(); }
+            set { ResolveOnce(); _setApGuardAutoTarget?.Invoke(value); }
+        }
+
+        public double ApGuardManualTarget
+        {
+            get { ResolveOnce(); return _getApGuardManualTarget != null ? _getApGuardManualTarget() : 40.0; }
+            set { ResolveOnce(); _setApGuardManualTarget?.Invoke(value); }
+        }
+
+        public double ApGuardMaxPitch
+        {
+            get { ResolveOnce(); return _getApGuardMaxPitch != null ? _getApGuardMaxPitch() : 35.0; }
+            set { ResolveOnce(); _setApGuardMaxPitch?.Invoke(value); }
+        }
+
+        public bool TryGetApGuardTelemetry(
+            out bool isActive,
+            out bool isArmed,
+            out double pitchLiftDeg,
+            out double pitchFloorDeg,
+            out double signedTimeToAp,
+            out double targetTimeToAp)
+        {
+            ResolveOnce();
+            if (_getApGuardTelemetry != null)
+            {
+                object ap = GetActiveAutopilot();
+                if (ap != null)
+                {
+                    return _getApGuardTelemetry(
+                        ap,
+                        out isActive,
+                        out isArmed,
+                        out pitchLiftDeg,
+                        out pitchFloorDeg,
+                        out signedTimeToAp,
+                        out targetTimeToAp);
+                }
+            }
+
+            isActive = false;
+            isArmed = false;
+            pitchLiftDeg = 0.0;
+            pitchFloorDeg = 0.0;
+            signedTimeToAp = 0.0;
+            targetTimeToAp = 0.0;
+            return false;
+        }
+
+        private void BindApGuardApi(Type tApi)
+        {
+            try
+            {
+                const BindingFlags pubStat = BindingFlags.Public | BindingFlags.Static;
+                PropertyInfo pEn = tApi.GetProperty("Enabled", pubStat);
+                PropertyInfo pAuto = tApi.GetProperty("AutoTarget", pubStat);
+                PropertyInfo pMan = tApi.GetProperty("ManualTargetSeconds", pubStat);
+                PropertyInfo pMax = tApi.GetProperty("MaxPitchDeg", pubStat);
+                MethodInfo mTel = tApi.GetMethod("GetTelemetry", pubStat);
+
+                if (pEn == null || pAuto == null || pMan == null || pMax == null || mTel == null)
+                {
+                    return;
+                }
+
+                _getApGuardEnabled = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), pEn.GetGetMethod());
+                _setApGuardEnabled = (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), pEn.GetSetMethod());
+                _getApGuardAutoTarget = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), pAuto.GetGetMethod());
+                _setApGuardAutoTarget = (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), pAuto.GetSetMethod());
+                _getApGuardManualTarget = (Func<double>)Delegate.CreateDelegate(typeof(Func<double>), pMan.GetGetMethod());
+                _setApGuardManualTarget = (Action<double>)Delegate.CreateDelegate(typeof(Action<double>), pMan.GetSetMethod());
+                _getApGuardMaxPitch = (Func<double>)Delegate.CreateDelegate(typeof(Func<double>), pMax.GetGetMethod());
+                _setApGuardMaxPitch = (Action<double>)Delegate.CreateDelegate(typeof(Action<double>), pMax.GetSetMethod());
+                _getApGuardTelemetry = (ApGuardTelemetryDelegate)Delegate.CreateDelegate(typeof(ApGuardTelemetryDelegate), mTel);
+                _apGuardInstalled = true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[VectorHUD] MechJebClassicApGuard bridge bind warning: " + ex.Message);
+            }
         }
 
         // --- Generic Cached Accessors over AscentSettings / Thrust / Staging ---

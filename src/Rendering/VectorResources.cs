@@ -155,6 +155,27 @@ namespace VectorHUD.Rendering
         }
 
         /// <summary>
+        /// Pure-vector AA icon button (zero child TextMeshProUGUI / zero extra CanvasRenderer -> batches cleanly!).
+        /// </summary>
+        public static Button CreateIconButton(
+            string name, Transform parent, VectorGlyphType glyph, Action onClick, out VectorRectGraphic bg)
+        {
+            var go = CreateUIObject(name, parent);
+            bg = go.AddComponent<VectorRectGraphic>();
+            bg.FillColor = Surface1;
+            bg.BorderColor = Line;
+            bg.BorderThickness = 1f;
+            bg.Glyph = glyph;
+            bg.GlyphColor = Fg2;
+            bg.raycastTarget = true;
+
+            var btn = go.AddComponent<Button>();
+            btn.transition = Selectable.Transition.None;
+            if (onClick != null) btn.onClick.AddListener(() => onClick());
+            return btn;
+        }
+
+        /// <summary>
         /// Clean direct-keyboard numeric/text TMP_InputField (no spin arrows — DESIGN_GUIDE.md rule).
         /// </summary>
         public static TMP_InputField CreateInputField(
@@ -195,12 +216,31 @@ namespace VectorHUD.Rendering
         {
             if (bg != null)
             {
-                bg.FillColor = fill;
-                bg.BorderColor = border;
-                bg.SetVerticesDirty();
+                if (bg.FillColor != fill || bg.BorderColor != border)
+                {
+                    bg.FillColor = fill;
+                    bg.BorderColor = border;
+                    bg.SetVerticesDirty();
+                }
             }
-            if (lbl != null)
+            if (lbl != null && lbl.color != text)
                 lbl.color = text;
+        }
+
+        public static void SetIconButtonStyle(VectorRectGraphic bg, TextMeshProUGUI lbl, Color fill, Color border, Color content)
+        {
+            if (bg != null)
+            {
+                if (bg.FillColor != fill || bg.BorderColor != border || bg.GlyphColor != content)
+                {
+                    bg.FillColor = fill;
+                    bg.BorderColor = border;
+                    bg.GlyphColor = content;
+                    bg.SetVerticesDirty();
+                }
+            }
+            if (lbl != null && lbl.color != content)
+                lbl.color = content;
         }
 
         public static void Stretch(RectTransform rt, float left = 0f, float top = 0f, float right = 0f, float bottom = 0f)

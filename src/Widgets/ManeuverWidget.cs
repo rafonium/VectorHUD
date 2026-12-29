@@ -10,17 +10,22 @@ using VectorHUD.Windowing;
 namespace VectorHUD.Widgets
 {
     /// <summary>
-    /// Ultra-slim 3-section Maneuver & Delta-V module + Translated Flight Planner (DESIGN_GUIDE.md + maneuver.html):
-    /// - Section 1 (136px): DYN|VAC|ASL + compact KSP Planner button, Stage ΔV, margin bar, Total ΔV, TWR, burn.
-    /// - Section 2 (166px): AUTO-HIDES completely when no Maneuver Node exists (core shrinks cleanly to 136px, 0px shift!).
-    /// - Section 3 (Right wing 148px): Node Tuner with decade slider (0.01..1k m/s) + direct PRO/NML/RAD inputs + ±1 ORB.
-    /// - Header-draggable fixed-height Flight Planner popup (ORBIT | RENDEZVOUS, no step numbers, no spin arrows).
+    /// Ultra-slim 3-section Maneuver & Delta-V module + Native Node Editor TUNE Wing (DESIGN_GUIDE.md):
+    /// - Section 1 (136px): DYN|VAC|ASL + compact KSP Planner trigger, Stage ΔV, margin bar, Total ΔV, TWR, burn.
+    /// - Section 2 (166px): AUTO-HIDES completely when no Maneuver Node exists (core shrinks cleanly to 136px, 0px shift!),
+    ///   uses MechJeb2 multi-stage BurnTime when available, shows live node count (#1/N) and Trajectories deorbit err.
+    /// - Section 3 (Wing 172px): Full Node Editor — decade slider (0.01..1k), direct PRO/NML/RAD inputs,
+    ///   multi-node switcher (< #1/N >) + MRG (merge next), ±1 ORB, ±Δt fine time shift, and SNAP (AP|PE|AN|DN).
+    /// - Delegates full 4-tab planning (18 MJ2 ops + TWP Porkchop + Executor) to FlightPlannerPopup.
     /// </summary>
     public sealed class ManeuverWidget
     {
         public WidgetFrame Frame { get; }
 
         private readonly MechJebBridge _mj;
+        private readonly MechJebManeuverBridge _mnvBridge;
+        private readonly FlightPlannerPopup _planner;
+        private readonly TrajectoriesBridge _trj;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(48);
 
         // Section 1
@@ -33,42 +38,37 @@ namespace VectorHUD.Widgets
 
         // Section 2 (Auto-hides when no node)
         private GameObject _nodeSeamObj, _nodePaneObj;
-        private TextMeshProUGUI _nodePhaseLbl, _tNodeLbl, _nodeDvLbl, _burnTimeLbl, _startInLbl, _postDvLbl;
+        private TextMeshProUGUI _nodePhaseLbl, _tNodeLbl, _nodeDvLbl, _burnTimeLbl, _startInLbl, _postDvLbl, _trjErrLbl;
         private VectorRectGraphic _execBg, _tuneBg;
         private TextMeshProUGUI _execLbl, _tuneLbl;
 
-        // Section 3 (Tune Wing)
+        // Section 3 (Full Node Editor TUNE Wing — 172x118)
         private int _stepExp; // -2..3
+        private int _tuneNodeIdx;
         private Slider _stepSlider;
-        private TextMeshProUGUI _stepValLbl;
-        private VectorRectGraphic _tuneDnBg, _tuneUpBg, _tuneClsBg;
+        private TextMeshProUGUI _stepValLbl, _tuneNodeIdxLbl;
+        private VectorRectGraphic _tuneDnBg, _tuneUpBg, _tuneClsBg, _tunePrevBg, _tuneNextBg, _tuneMrgBg;
         private TMP_InputField _proInp, _nmlInp, _radInp;
 
-        // Flight Planner Popup
-        private PopupFrame _plannerPopup;
-        private VectorRectGraphic _tabOrbBg, _tabRdvBg;
-        private TextMeshProUGUI _tabOrbLbl, _tabRdvLbl;
-        private GameObject _orbPane, _rdvPane;
-        private int _selectedOp; // 0=CIRC, 1=AP, 2=PE, 3=MATCH PLANE
-        private int _selectedTiming; // 0=AP, 1=PE, 2=NOW
-        private readonly VectorRectGraphic[] _opBgs = new VectorRectGraphic[4];
-        private readonly TextMeshProUGUI[] _opLbls = new TextMeshProUGUI[4];
-        private readonly VectorRectGraphic[] _tmBgs = new VectorRectGraphic[3];
-        private readonly TextMeshProUGUI[] _tmLbls = new TextMeshProUGUI[3];
-        private TMP_InputField _altKmInp;
-        private TextMeshProUGUI _rdvTgtLbl, _rdvIncLbl;
-
         private bool _lastHasNode = true;
+        private float _lastMarginEnd = -1f;
         private float _nextPoll;
 
-        public ManeuverWidget(Transform canvasRoot, MechJebBridge mj)
+        public ManeuverWidget(
+            Transform canvasRoot,
+            MechJebBridge mj,
+            MechJebManeuverBridge mnvBridge,
+            FlightPlannerPopup planner,
+            TrajectoriesBridge trj = null)
         {
             _mj = mj;
-            Frame = WidgetFrame.Create("maneuver", canvasRoot, 303f, 118f, 148f);
+            _mnvBridge = mnvBridge;
+            _planner = planner;
+            _trj = trj;
+            Frame = WidgetFrame.Create("maneuver", canvasRoot, 303f, 118f, 172f);
             BuildSection1();
             BuildSection2();
             BuildTuneWing();
-            BuildFlightPlannerPopup(canvasRoot);
             SetAtmoMode(0);
             Frame.OnWingSideChanged += ApplySideLayout;
             ApplySideLayout(Frame.IsWingFlippedLeft);
@@ -133,23 +133,28 @@ namespace VectorHUD.Widgets
             _nodePaneObj = VectorResources.CreateUIObject("NodePane", root);
             VectorResources.SetTopLeft(_nodePaneObj.GetComponent<RectTransform>(), 137f, 0f, 166f, 118f);
 
-            _nodePhaseLbl = VectorResources.CreateText("NPhase", _nodePaneObj.transform, "NODE #1 · RDY", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(_nodePhaseLbl.rectTransform, 7f, 7f, 84f, 13f);
+            _nodePhaseLbl = VectorResources.CreateText("NPhase", _nodePaneObj.transform, "NODE #1 · RDY", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold, true);
+            VectorResources.SetTopLeft(_nodePhaseLbl.rectTransform, 7f, 7f, 88f, 13f);
             _tNodeLbl = VectorResources.CreateText("TNode", _nodePaneObj.transform, "T-00m00s", 9f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(_tNodeLbl.rectTransform, 92f, 6f, 67f, 14f);
+            VectorResources.SetTopLeft(_tNodeLbl.rectTransform, 94f, 6f, 65f, 14f);
 
             _nodeDvLbl = VectorResources.CreateText("NodeDv", _nodePaneObj.transform, "0.0 m/s", 13.8f, VectorResources.Amber, TextAlignmentOptions.Left, FontStyles.Bold);
             VectorResources.SetTopLeft(_nodeDvLbl.rectTransform, 7f, 25f, 108f, 25f);
             _burnTimeLbl = VectorResources.CreateText("BurnT", _nodePaneObj.transform, "0.0s", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Right);
-            VectorResources.SetTopLeft(_burnTimeLbl.rectTransform, 114f, 29f, 45f, 18f);
+            VectorResources.SetTopLeft(_burnTimeLbl.rectTransform, 112f, 29f, 47f, 18f);
 
             var sep = VectorResources.CreatePanel("NSep", _nodePaneObj.transform, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(sep.rectTransform, 7f, 58f, 152f, 1f);
+            VectorResources.SetTopLeft(sep.rectTransform, 7f, 54f, 152f, 1f);
 
-            _startInLbl = VectorResources.CreateText("StartIn", _nodePaneObj.transform, "IN -00m00s", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Left);
-            VectorResources.SetTopLeft(_startInLbl.rectTransform, 7f, 66f, 84f, 14f);
-            _postDvLbl = VectorResources.CreateText("PostDv", _nodePaneObj.transform, "+0", 9f, VectorResources.Ok, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(_postDvLbl.rectTransform, 92f, 66f, 67f, 14f);
+            _startInLbl = VectorResources.CreateText("StartIn", _nodePaneObj.transform, "IN -00m00s", 8.2f, VectorResources.Fg2, TextAlignmentOptions.Left);
+            VectorResources.SetTopLeft(_startInLbl.rectTransform, 7f, 58f, 84f, 13f);
+            _postDvLbl = VectorResources.CreateText("PostDv", _nodePaneObj.transform, "+0", 8.6f, VectorResources.Ok, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_postDvLbl.rectTransform, 92f, 58f, 67f, 13f);
+
+            // Context auto-hiding live deorbit landing feedback (shown ONLY when Trajectories predicts impact!)
+            _trjErrLbl = VectorResources.CreateText("TrjErr", _nodePaneObj.transform, "", 7.5f, VectorResources.Ok, TextAlignmentOptions.Left, FontStyles.Bold, true);
+            VectorResources.SetTopLeft(_trjErrLbl.rectTransform, 7f, 73f, 152f, 13f);
+            _trjErrLbl.gameObject.SetActive(false);
 
             VectorResources.CreateButton("WarpNode", _nodePaneObj.transform, "WARP", 7.5f, WarpToNextNode, out var wBg, out _);
             VectorResources.SetTopLeft(wBg.rectTransform, 7f, 90f, 42f, 20f);
@@ -169,13 +174,14 @@ namespace VectorHUD.Widgets
         {
             Transform w = Frame.WingRect;
 
+            // Row 1 (y=4..20): Step decade slider (- [===] + val) + Close ×
             VectorResources.CreateButton("StDn", w, "-", 10f, () => SetStepExp(_stepExp - 1), out _tuneDnBg, out _);
-            VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 6f, 6f, 16f, 17f);
+            VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 5f, 4f, 16f, 16f);
 
             var slGo = VectorResources.CreateUIObject("StepSl", w);
-            VectorResources.SetTopLeft(slGo.GetComponent<RectTransform>(), 25f, 10f, 66f, 9f);
+            VectorResources.SetTopLeft(slGo.GetComponent<RectTransform>(), 24f, 8f, 82f, 8f);
             var tr = VectorResources.CreatePanel("T", slGo.transform, VectorResources.Surface2, Color.clear, 0f, true);
-            VectorResources.Stretch(tr.rectTransform, 0f, 3f, 0f, 3f);
+            VectorResources.Stretch(tr.rectTransform, 0f, 2f, 0f, 2f);
             var ha = VectorResources.CreateUIObject("H", slGo.transform);
             VectorResources.Stretch(ha.GetComponent<RectTransform>());
             var hi = VectorResources.CreatePanel("Knob", ha.transform, VectorResources.Accent, VectorResources.WellBg, 1f, true);
@@ -187,258 +193,83 @@ namespace VectorHUD.Widgets
             _stepSlider.onValueChanged.AddListener(v => SetStepExp(Mathf.RoundToInt(v)));
 
             VectorResources.CreateButton("StUp", w, "+", 10f, () => SetStepExp(_stepExp + 1), out _tuneUpBg, out _);
-            VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 94f, 6f, 16f, 17f);
+            VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 109f, 4f, 16f, 16f);
 
-            _stepValLbl = VectorResources.CreateText("StVal", w, "1", 8.5f, VectorResources.Accent, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(_stepValLbl.rectTransform, 112f, 7f, 20f, 14f);
+            _stepValLbl = VectorResources.CreateText("StVal", w, "1", 8.0f, VectorResources.Accent, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_stepValLbl.rectTransform, 127f, 5f, 26f, 14f);
 
             VectorResources.CreateButton("ClsTune", w, "×", 10f, () => SetTuneOpen(false), out _tuneClsBg, out var clLbl);
             VectorResources.SetButtonStyle(_tuneClsBg, clLbl, Color.clear, Color.clear, VectorResources.FgMuted);
-            VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 133f, 6f, 12f, 16f);
+            VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 155f, 4f, 13f, 16f);
 
-            _proInp = BuildTuneAxisRow(w, "PRO", VectorResources.Ok, 29f, d => NudgeNode(0, d), s => SetNodeAxis(0, s));
-            _nmlInp = BuildTuneAxisRow(w, "NML", VectorResources.Normal, 51f, d => NudgeNode(1, d), s => SetNodeAxis(1, s));
-            _radInp = BuildTuneAxisRow(w, "RAD", VectorResources.Radial, 73f, d => NudgeNode(2, d), s => SetNodeAxis(2, s));
+            // Rows 2-4 (y=23..78): Direct PRO / NML / RAD tuning
+            _proInp = BuildTuneAxisRow(w, "PRO", VectorResources.Ok,     23f, d => NudgeNode(0, d), s => SetNodeAxis(0, s));
+            _nmlInp = BuildTuneAxisRow(w, "NML", VectorResources.Normal, 43f, d => NudgeNode(1, d), s => SetNodeAxis(1, s));
+            _radInp = BuildTuneAxisRow(w, "RAD", VectorResources.Radial, 63f, d => NudgeNode(2, d), s => SetNodeAxis(2, s));
 
-            VectorResources.CreateButton("OrbPrev", w, "-1 ORB", 7.5f, () => ShiftNodeOrbit(-1), out var opBg, out _);
-            VectorResources.SetTopLeft(opBg.rectTransform, 6f, 96f, 66f, 16f);
+            // Row 5 (y=83..97): Time shift (-o / -t / +t / +o) + Multi-node switcher (< #1/N >) + MRG
+            VectorResources.CreateButton("OrbPrev", w, "-o", 7.2f, () => ShiftNodeOrbit(-1), out var opBg, out _);
+            VectorResources.SetTopLeft(opBg.rectTransform, 5f, 83f, 21f, 15f);
 
-            VectorResources.CreateButton("OrbNext", w, "+1 ORB", 7.5f, () => ShiftNodeOrbit(1), out var onBg, out _);
-            VectorResources.SetTopLeft(onBg.rectTransform, 76f, 96f, 66f, 16f);
+            VectorResources.CreateButton("TimPrev", w, "-t", 7.2f, () => ShiftNodeSeconds(-1), out var tpBg, out _);
+            VectorResources.SetTopLeft(tpBg.rectTransform, 28f, 83f, 21f, 15f);
+
+            VectorResources.CreateButton("TimNext", w, "+t", 7.2f, () => ShiftNodeSeconds(1), out var tnBg, out _);
+            VectorResources.SetTopLeft(tnBg.rectTransform, 51f, 83f, 21f, 15f);
+
+            VectorResources.CreateButton("OrbNext", w, "+o", 7.2f, () => ShiftNodeOrbit(1), out var onBg, out _);
+            VectorResources.SetTopLeft(onBg.rectTransform, 74f, 83f, 21f, 15f);
+
+            VectorResources.CreateButton("NdPrev", w, "<", 7.4f, () => CycleTuneNode(-1), out _tunePrevBg, out _);
+            VectorResources.SetTopLeft(_tunePrevBg.rectTransform, 98f, 83f, 13f, 15f);
+
+            _tuneNodeIdxLbl = VectorResources.CreateText("NdIdx", w, "#1", 7.0f, VectorResources.Fg2, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(_tuneNodeIdxLbl.rectTransform, 111f, 83f, 22f, 15f);
+
+            VectorResources.CreateButton("NdNext", w, ">", 7.4f, () => CycleTuneNode(1), out _tuneNextBg, out _);
+            VectorResources.SetTopLeft(_tuneNextBg.rectTransform, 133f, 83f, 13f, 15f);
+
+            VectorResources.CreateButton("NdMrg", w, "M", 7.2f, MergeSelectedWithNext, out _tuneMrgBg, out var mrgLbl);
+            VectorResources.SetButtonStyle(_tuneMrgBg, mrgLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
+            VectorResources.SetTopLeft(_tuneMrgBg.rectTransform, 148f, 83f, 19f, 15f);
+
+            // Row 6 (y=100..114): SNAP AP | PE | AN | DN (full NodeEditor snap power!)
+            var snL = VectorResources.CreateText("SnL", w, "SNAP", 6.6f, VectorResources.FgMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            VectorResources.SetTopLeft(snL.rectTransform, 5f, 100f, 31f, 14f);
+
+            string[] snaps = { "AP", "PE", "AN", "DN" };
+            for (int i = 0; i < 4; i++)
+            {
+                int snapKind = i;
+                VectorResources.CreateButton("Sn_" + snaps[i], w, snaps[i], 7.0f, () => SnapSelectedNode(snapKind), out var sb, out _);
+                VectorResources.SetTopLeft(sb.rectTransform, 37f + i * 33f, 100f, 31f, 14f);
+            }
         }
 
         private TMP_InputField BuildTuneAxisRow(Transform parent, string tag, Color col, float y, Action<int> onNudge, Action<string> onSet)
         {
-            var l = VectorResources.CreateText("L_" + tag, parent, tag, 7.5f, col, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(l.rectTransform, 6f, y, 22f, 18f);
+            var l = VectorResources.CreateText("L_" + tag, parent, tag, 7.4f, col, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(l.rectTransform, 5f, y, 24f, 17f);
 
             VectorResources.CreateButton("M_" + tag, parent, "-", 10f, () => onNudge(-1), out var mBg, out _);
-            VectorResources.SetTopLeft(mBg.rectTransform, 30f, y, 17f, 18f);
+            VectorResources.SetTopLeft(mBg.rectTransform, 30f, y, 18f, 17f);
 
-            var inp = VectorResources.CreateInputField("I_" + tag, parent, "+0.0", "0", 8.5f, TMP_InputField.ContentType.DecimalNumber, TextAlignmentOptions.Center);
-            VectorResources.SetTopLeft(inp.GetComponent<RectTransform>(), 50f, y, 72f, 18f);
+            var inp = VectorResources.CreateInputField("I_" + tag, parent, "+0.0", "0", 8.2f, TMP_InputField.ContentType.DecimalNumber, TextAlignmentOptions.Center);
+            VectorResources.SetTopLeft(inp.GetComponent<RectTransform>(), 50f, y, 97f, 17f);
             inp.onEndEdit.AddListener(s => onSet(s));
 
             VectorResources.CreateButton("P_" + tag, parent, "+", 10f, () => onNudge(1), out var pBg, out _);
-            VectorResources.SetTopLeft(pBg.rectTransform, 125f, y, 17f, 18f);
+            VectorResources.SetTopLeft(pBg.rectTransform, 149f, y, 18f, 17f);
             return inp;
         }
 
-        private void BuildFlightPlannerPopup(Transform canvasRoot)
+        public void OpenPlanner() => _planner?.Open();
+
+        public void SelectTuneNode(int index)
         {
-            // Minimal Compact Fixed-Height Flight Planner (404x266px, header-draggable, 0px drift, no-ui-bullshit)
-            _plannerPopup = PopupFrame.Create("FlightPlanner", canvasRoot, 404f, 266f, 26f, 28f);
-
-            VectorResources.CreateButton("PlOrb", _plannerPopup.HeaderRect, "ORBIT", 8.5f, () => SwitchPlannerTab(true), out _tabOrbBg, out _tabOrbLbl);
-            VectorResources.SetTopLeft(_tabOrbBg.rectTransform, 8f, 4f, 58f, 18f);
-
-            VectorResources.CreateButton("PlRdv", _plannerPopup.HeaderRect, "RENDEZVOUS", 8.5f, () => SwitchPlannerTab(false), out _tabRdvBg, out _tabRdvLbl);
-            VectorResources.SetTopLeft(_tabRdvBg.rectTransform, 68f, 4f, 82f, 18f);
-
-            // ORBIT TAB
-            _orbPane = VectorResources.CreateUIObject("OrbPane", _plannerPopup.BodyRect);
-            VectorResources.Stretch(_orbPane.GetComponent<RectTransform>());
-
-            string[] ops = { "CIRCULARIZE", "CHANGE AP", "CHANGE PE", "MATCH PLANE" };
-            for (int i = 0; i < 4; i++)
-            {
-                int idx = i;
-                VectorResources.CreateButton("Op_" + i, _orbPane.transform, ops[i], 8f, () => { _selectedOp = idx; RefreshPlannerStyles(); }, out _opBgs[i], out _opLbls[i]);
-                VectorResources.SetTopLeft(_opBgs[i].rectTransform, i * 98f, 2f, 94f, 24f);
-            }
-
-            var well = VectorResources.CreatePanel("OpWell", _orbPane.transform, VectorResources.WellBg, VectorResources.Line, 1f);
-            VectorResources.SetTopLeft(well.rectTransform, 0f, 34f, 388f, 154f);
-
-            var tmLbl = VectorResources.CreateText("TmLbl", well.transform, "BURN AT", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(tmLbl.rectTransform, 10f, 14f, 80f, 16f);
-
-            string[] tms = { "NEXT AP", "NEXT PE", "NOW" };
-            for (int i = 0; i < 3; i++)
-            {
-                int idx = i;
-                VectorResources.CreateButton("Tm_" + i, well.transform, tms[i], 8f, () => { _selectedTiming = idx; RefreshPlannerStyles(); }, out _tmBgs[i], out _tmLbls[i]);
-                VectorResources.SetTopLeft(_tmBgs[i].rectTransform, 198f + i * 60f, 11f, 58f, 20f);
-            }
-
-            var altLbl = VectorResources.CreateText("AltLbl", well.transform, "TARGET ALT (km)", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(altLbl.rectTransform, 10f, 50f, 120f, 16f);
-
-            _altKmInp = VectorResources.CreateInputField("AltKmInp", well.transform, "400", "km", 9.5f, TMP_InputField.ContentType.DecimalNumber, TextAlignmentOptions.Right);
-            VectorResources.SetTopLeft(_altKmInp.GetComponent<RectTransform>(), 298f, 47f, 78f, 22f);
-
-            // RENDEZVOUS TAB (Clean single-line action rows, NO step numbers, NO filler subtitles)
-            _rdvPane = VectorResources.CreateUIObject("RdvPane", _plannerPopup.BodyRect);
-            VectorResources.Stretch(_rdvPane.GetComponent<RectTransform>());
-            _rdvPane.SetActive(false);
-
-            var telem = VectorResources.CreatePanel("RdvTelem", _rdvPane.transform, VectorResources.WellBg, VectorResources.Line, 1f);
-            VectorResources.SetTopLeft(telem.rectTransform, 0f, 2f, 388f, 24f);
-            _rdvTgtLbl = VectorResources.CreateText("RdvTgt", telem.transform, "NO TARGET", 9f, VectorResources.Accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-            VectorResources.SetTopLeft(_rdvTgtLbl.rectTransform, 8f, 3f, 220f, 18f);
-            _rdvIncLbl = VectorResources.CreateText("RdvInc", telem.transform, "INC --", 9f, VectorResources.Amber, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
-            VectorResources.SetTopLeft(_rdvIncLbl.rectTransform, 240f, 3f, 140f, 18f);
-
-            BuildRdvRow(_rdvPane.transform, "ALIGN PLANES",   34f, () => PlotOrbitalOp(3, false));
-            BuildRdvRow(_rdvPane.transform, "CIRCULARIZE",    66f, () => PlotOrbitalOp(0, false));
-            BuildRdvRow(_rdvPane.transform, "MATCH VELOCITY", 98f, () => PlotMatchVelocity(false));
-
-            // Footer CTAs
-            VectorResources.CreateButton("PlClear", _plannerPopup.FooterRect, "CLEAR", 8f, DeleteAllNodes, out var clBg, out var clLbl);
-            VectorResources.SetButtonStyle(clBg, clLbl, Color.clear, VectorResources.Line, VectorResources.FgMuted);
-            VectorResources.SetTopLeft(clBg.rectTransform, 186f, 5f, 54f, 18f);
-
-            VectorResources.CreateButton("PlCreate", _plannerPopup.FooterRect, "CREATE", 8f, () => PlotOrbitalOp(_selectedOp, false), out var crBg, out _);
-            VectorResources.SetTopLeft(crBg.rectTransform, 244f, 5f, 60f, 18f);
-
-            VectorResources.CreateButton("PlExec", _plannerPopup.FooterRect, "CREATE & EXEC", 8f, () => PlotOrbitalOp(_selectedOp, true), out var exBg, out var exLbl);
-            VectorResources.SetButtonStyle(exBg, exLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-            VectorResources.SetTopLeft(exBg.rectTransform, 308f, 5f, 88f, 18f);
-
-            SwitchPlannerTab(true);
-            RefreshPlannerStyles();
-        }
-
-        private void BuildRdvRow(Transform parent, string label, float y, Action onPlot)
-        {
-            var row = VectorResources.CreatePanel("Rdv_" + label, parent, VectorResources.Surface1, VectorResources.Line, 1f);
-            VectorResources.SetTopLeft(row.rectTransform, 0f, y, 388f, 26f);
-            var txt = VectorResources.CreateText("N", row.transform, label, 8.5f, VectorResources.Fg, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-            VectorResources.SetTopLeft(txt.rectTransform, 8f, 3f, 260f, 20f);
-            VectorResources.CreateButton("P", row.transform, "PLOT", 8f, onPlot, out var bg, out var pl);
-            VectorResources.SetButtonStyle(bg, pl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-            VectorResources.SetTopLeft(bg.rectTransform, 330f, 4f, 50f, 18f);
-        }
-
-        public void OpenPlanner()
-        {
-            _plannerPopup.Show();
-            UpdateRendezvousHeader();
-        }
-
-        private void SwitchPlannerTab(bool orbit)
-        {
-            _orbPane.SetActive(orbit);
-            _rdvPane.SetActive(!orbit);
-            VectorResources.SetButtonStyle(_tabOrbBg, _tabOrbLbl, orbit ? VectorResources.Amber : VectorResources.WellBg, VectorResources.Line, orbit ? VectorResources.WellBg : VectorResources.FgMuted);
-            VectorResources.SetButtonStyle(_tabRdvBg, _tabRdvLbl, !orbit ? VectorResources.Amber : VectorResources.WellBg, VectorResources.Line, !orbit ? VectorResources.WellBg : VectorResources.FgMuted);
-            if (!orbit) UpdateRendezvousHeader();
-        }
-
-        private void RefreshPlannerStyles()
-        {
-            for (int i = 0; i < 4; i++)
-                VectorResources.SetButtonStyle(_opBgs[i], _opLbls[i],
-                    i == _selectedOp ? VectorResources.AmberFill : VectorResources.Surface1,
-                    i == _selectedOp ? VectorResources.Amber : VectorResources.Line,
-                    i == _selectedOp ? VectorResources.Amber : VectorResources.Fg2);
-            for (int i = 0; i < 3; i++)
-                VectorResources.SetButtonStyle(_tmBgs[i], _tmLbls[i],
-                    i == _selectedTiming ? VectorResources.Fg : VectorResources.PanelBg,
-                    VectorResources.Line,
-                    i == _selectedTiming ? VectorResources.WellBg : VectorResources.FgMuted);
-        }
-
-        private void UpdateRendezvousHeader()
-        {
-            var tgt = FlightGlobals.fetch.VesselTarget;
-            Vessel v = FlightGlobals.ActiveVessel;
-            if (tgt == null || v == null || v.orbit == null)
-            {
-                _rdvTgtLbl.text = "NO TARGET SELECTED";
-                _rdvIncLbl.text = "INC --";
-                return;
-            }
-            _rdvTgtLbl.text = tgt.GetDisplayName().ToUpperInvariant();
-            Orbit to = tgt.GetOrbit();
-            if (to != null)
-            {
-                double relInc = Vector3d.Angle(v.orbit.GetOrbitNormal(), to.GetOrbitNormal());
-                _rdvIncLbl.text = $"INC {relInc:0.00}°";
-            }
-        }
-
-        /// <summary>
-        /// Pure analytical Keplerian node solver (works natively even without MechJeb;
-        /// pairs with MechJeb NodeExecutor when CREATE & EXEC is requested).
-        /// </summary>
-        private void PlotOrbitalOp(int op, bool execNow)
-        {
-            Vessel v = FlightGlobals.ActiveVessel;
-            if (v == null || v.orbit == null || v.patchedConicSolver == null) return;
-            Orbit o = v.orbit;
-            double utNow = Planetarium.GetUniversalTime();
-            double mu = o.referenceBody.gravParameter;
-            double bodyR = o.referenceBody.Radius;
-
-            double burnUt = _selectedTiming == 0 ? utNow + o.timeToAp
-                : (_selectedTiming == 1 ? utNow + o.timeToPe : utNow + 30.0);
-
-            double targetAltKm = 400.0;
-            double.TryParse(_altKmInp.text.Replace(',', '.').Trim(), out targetAltKm);
-            double targetR = bodyR + Math.Max(10.0, targetAltKm) * 1000.0;
-
-            Vector3d rVec = o.getRelativePositionAtUT(burnUt);
-            Vector3d vVec = o.getOrbitalVelocityAtUT(burnUt);
-            double rMag = rVec.magnitude;
-            Vector3d dv = Vector3d.zero;
-
-            if (op == 0) // Circularize
-            {
-                double vCirc = Math.Sqrt(mu / rMag);
-                Vector3d horizDir = Vector3d.Exclude(rVec.normalized, vVec).normalized;
-                dv = horizDir * vCirc - vVec;
-            }
-            else if (op == 1 || op == 2) // Change Ap or Pe
-            {
-                double newSma = 0.5 * (rMag + targetR);
-                double vNew = Math.Sqrt(Math.Max(0.0, mu * (2.0 / rMag - 1.0 / newSma)));
-                dv = vVec.normalized * (vNew - vVec.magnitude);
-            }
-            else if (op == 3) // Match target plane at nearest node
-            {
-                Orbit to = FlightGlobals.fetch.VesselTarget?.GetOrbit();
-                if (to != null)
-                {
-                    Vector3d n1 = o.GetOrbitNormal().normalized;
-                    Vector3d n2 = to.GetOrbitNormal().normalized;
-                    double incRad = Vector3d.Angle(n1, n2) * Math.PI / 180.0;
-                    double dvMag = 2.0 * vVec.magnitude * Math.Sin(incRad * 0.5);
-                    dv = Vector3d.Cross(n1, Vector3d.Cross(n2, n1)).normalized * dvMag;
-                }
-            }
-
-            CreateNodeFromWorldDv(v, burnUt, dv, execNow);
-            _plannerPopup.Hide();
-        }
-
-        private void PlotMatchVelocity(bool execNow)
-        {
-            Vessel v = FlightGlobals.ActiveVessel;
-            Orbit to = FlightGlobals.fetch.VesselTarget?.GetOrbit();
-            if (v == null || v.orbit == null || to == null) return;
-            double burnUt = Planetarium.GetUniversalTime() + 60.0;
-            Vector3d dv = to.getOrbitalVelocityAtUT(burnUt) - v.orbit.getOrbitalVelocityAtUT(burnUt);
-            CreateNodeFromWorldDv(v, burnUt, dv, execNow);
-            _plannerPopup.Hide();
-        }
-
-        private void CreateNodeFromWorldDv(Vessel v, double ut, Vector3d worldDv, bool execNow)
-        {
-            Orbit o = v.orbit;
-            Vector3d pro = o.getOrbitalVelocityAtUT(ut).normalized;
-            Vector3d nml = o.GetOrbitNormal().normalized;
-            Vector3d rad = Vector3d.Cross(pro, nml).normalized;
-
-            Vector3d nodeDv = new Vector3d(
-                Vector3d.Dot(worldDv, rad),
-                Vector3d.Dot(worldDv, nml),
-                Vector3d.Dot(worldDv, pro));
-
-            ManeuverNode node = v.patchedConicSolver.AddManeuverNode(ut);
-            node.OnGizmoUpdated(nodeDv, ut);
-            if (execNow && _mj.HasVesselMechJeb)
-                _mj.ExecuteNextNode();
+            _tuneNodeIdx = Math.Max(0, index);
+            if (!Frame.IsWingOpen) SetTuneOpen(true);
+            RefreshTuneMultiNodeControls();
         }
 
         private void SetAtmoMode(int m)
@@ -468,18 +299,49 @@ namespace VectorHUD.Widgets
                 open ? VectorResources.AccentFill : VectorResources.Surface1,
                 open ? VectorResources.Accent : VectorResources.Line,
                 open ? VectorResources.Accent : VectorResources.Fg2);
+            if (open) RefreshTuneMultiNodeControls();
         }
 
         private ManeuverNode GetFirstNode()
         {
             Vessel v = FlightGlobals.ActiveVessel;
-            if (v == null || v.patchedConicSolver == null || v.patchedConicSolver.maneuverNodes.Count == 0) return null;
+            if (v?.patchedConicSolver == null || v.patchedConicSolver.maneuverNodes.Count == 0) return null;
             return v.patchedConicSolver.maneuverNodes[0];
+        }
+
+        private ManeuverNode GetSelectedTuneNode()
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            var nodes = v?.patchedConicSolver?.maneuverNodes;
+            if (nodes == null || nodes.Count == 0) return null;
+            _tuneNodeIdx = Mathf.Clamp(_tuneNodeIdx, 0, nodes.Count - 1);
+            return nodes[_tuneNodeIdx];
+        }
+
+        private void CycleTuneNode(int dir)
+        {
+            var nodes = FlightGlobals.ActiveVessel?.patchedConicSolver?.maneuverNodes;
+            if (nodes == null || nodes.Count <= 1) return;
+            _tuneNodeIdx = (_tuneNodeIdx + dir + nodes.Count) % nodes.Count;
+            RefreshTuneMultiNodeControls();
+        }
+
+        private void RefreshTuneMultiNodeControls()
+        {
+            var nodes = FlightGlobals.ActiveVessel?.patchedConicSolver?.maneuverNodes;
+            int cnt = nodes != null ? nodes.Count : 0;
+            _tuneNodeIdx = cnt > 0 ? Mathf.Clamp(_tuneNodeIdx, 0, cnt - 1) : 0;
+
+            bool multi = cnt > 1;
+            _tunePrevBg.gameObject.SetActive(multi);
+            _tuneNextBg.gameObject.SetActive(multi);
+            _tuneMrgBg.gameObject.SetActive(multi && _tuneNodeIdx < cnt - 1);
+            _tuneNodeIdxLbl.text = cnt > 1 ? $"#{_tuneNodeIdx + 1}/{cnt}" : "#1";
         }
 
         private void NudgeNode(int axis, int dir)
         {
-            ManeuverNode n = GetFirstNode();
+            ManeuverNode n = GetSelectedTuneNode();
             if (n == null) return;
             double delta = dir * Math.Pow(10.0, _stepExp);
             Vector3d d = n.DeltaV;
@@ -491,7 +353,7 @@ namespace VectorHUD.Widgets
 
         private void SetNodeAxis(int axis, string txt)
         {
-            ManeuverNode n = GetFirstNode();
+            ManeuverNode n = GetSelectedTuneNode();
             if (n == null || !double.TryParse(txt.Replace(',', '.').Trim(), out double val)) return;
             Vector3d d = n.DeltaV;
             if (axis == 0) d.z = val;
@@ -502,11 +364,115 @@ namespace VectorHUD.Widgets
 
         private void ShiftNodeOrbit(int dir)
         {
-            ManeuverNode n = GetFirstNode();
-            Vessel v = FlightGlobals.ActiveVessel;
-            if (n == null || v == null || v.orbit == null) return;
-            double nextUt = Math.Max(Planetarium.GetUniversalTime() + 10.0, n.UT + dir * v.orbit.period);
+            ManeuverNode n = GetSelectedTuneNode();
+            Orbit patch = n?.patch ?? FlightGlobals.ActiveVessel?.orbit;
+            if (n == null || patch == null || patch.eccentricity >= 1.0) return;
+            double nextUt = Math.Max(Planetarium.GetUniversalTime() + 10.0, n.UT + dir * patch.period);
             n.OnGizmoUpdated(n.DeltaV, nextUt);
+        }
+
+        private void ShiftNodeSeconds(int dir)
+        {
+            ManeuverNode n = GetSelectedTuneNode();
+            if (n == null) return;
+            double stepSec = Math.Max(0.1, Math.Pow(10.0, _stepExp));
+            double nextUt = Math.Max(Planetarium.GetUniversalTime() + 5.0, n.UT + dir * stepSec);
+            n.OnGizmoUpdated(n.DeltaV, nextUt);
+        }
+
+        private void MergeSelectedWithNext()
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            var nodes = v?.patchedConicSolver?.maneuverNodes;
+            if (nodes == null || _tuneNodeIdx < 0 || _tuneNodeIdx >= nodes.Count - 1) return;
+
+            ManeuverNode n1 = nodes[_tuneNodeIdx];
+            ManeuverNode n2 = nodes[_tuneNodeIdx + 1];
+            Orbit patch = n1.patch ?? v.orbit;
+            if (patch == null) return;
+
+            double ut = 0.5 * (n1.UT + n2.UT);
+            Vector3d w1 = n1.GetBurnVector(patch);
+            Vector3d w2 = n2.GetBurnVector(n2.patch ?? patch);
+            Vector3d sumW = w1 + w2;
+
+            Vector3d pro = patch.getOrbitalVelocityAtUT(ut).normalized;
+            Vector3d nml = patch.GetOrbitNormal().normalized;
+            Vector3d rad = Vector3d.Cross(pro, nml).normalized;
+            Vector3d localDv = new Vector3d(Vector3d.Dot(sumW, rad), Vector3d.Dot(sumW, nml), Vector3d.Dot(sumW, pro));
+
+            n1.OnGizmoUpdated(localDv, ut);
+            n2.RemoveSelf();
+            RefreshTuneMultiNodeControls();
+        }
+
+        private void SnapSelectedNode(int kind)
+        {
+            ManeuverNode n = GetSelectedTuneNode();
+            Vessel v = FlightGlobals.ActiveVessel;
+            Orbit patch = n?.patch ?? v?.orbit;
+            if (n == null || patch == null) return;
+
+            double utRef = patch.eccentricity < 1.0 ? Math.Max(Planetarium.GetUniversalTime(), n.UT - patch.period * 0.5) : Planetarium.GetUniversalTime();
+            double targetUt = n.UT;
+
+            if (kind == 0) // AP
+            {
+                if (patch.eccentricity >= 1.0) return;
+                targetUt = NextApsisUT(patch, utRef, isApoapsis: true);
+            }
+            else if (kind == 1) // PE
+            {
+                targetUt = NextApsisUT(patch, utRef, isApoapsis: false);
+            }
+            else if (kind == 2 || kind == 3) // AN / DN (relative to target if in same SOI, else equatorial!)
+            {
+                Orbit to = FlightGlobals.fetch?.VesselTarget?.GetOrbit();
+                bool useRel = to != null && to.referenceBody == patch.referenceBody;
+                Vector3d refNormal = useRel ? to.GetOrbitNormal().normalized : Vector3d.forward; // KSP orbit frame Z = north pole
+                Vector3d nodeDir = Vector3d.Cross(refNormal, patch.GetOrbitNormal().normalized);
+                if (nodeDir.sqrMagnitude < 1e-8) return;
+                if (kind == 3) nodeDir = -nodeDir; // DN is opposite AN
+
+                double ta = TrueAnomalyOfDirection(patch, nodeDir.normalized);
+                double dt = patch.GetDTforTrueAnomaly(ta, 0.0);
+                targetUt = Planetarium.GetUniversalTime() + dt;
+                if (patch.eccentricity < 1.0)
+                {
+                    while (targetUt < Planetarium.GetUniversalTime() + 5.0) targetUt += patch.period;
+                    while (targetUt - patch.period > Planetarium.GetUniversalTime() + 5.0) targetUt -= patch.period;
+                }
+            }
+
+            if (targetUt > Planetarium.GetUniversalTime() + 1.0 && !double.IsNaN(targetUt) && !double.IsInfinity(targetUt))
+                n.OnGizmoUpdated(n.DeltaV, targetUt);
+        }
+
+        private static double NextApsisUT(Orbit o, double refUt, bool isApoapsis)
+        {
+            double now = Planetarium.GetUniversalTime();
+            double ut = isApoapsis ? now + o.timeToAp : now + o.timeToPe;
+            if (o.eccentricity < 1.0 && o.period > 1.0)
+            {
+                while (ut < refUt) ut += o.period;
+                while (ut - o.period > Math.Max(now + 5.0, refUt)) ut -= o.period;
+            }
+            return ut;
+        }
+
+        private static double TrueAnomalyOfDirection(Orbit o, Vector3d dir)
+        {
+            Vector3d ecc = o.GetEccVector();
+            if (ecc.sqrMagnitude < 1e-8)
+            {
+                Vector3d r0 = o.getRelativePositionAtUT(Planetarium.GetUniversalTime()).normalized;
+                double a0 = Vector3d.Angle(r0, dir) * (Math.PI / 180.0);
+                if (Vector3d.Dot(Vector3d.Cross(r0, dir), o.GetOrbitNormal()) < 0.0) a0 = Math.PI * 2.0 - a0;
+                return (o.trueAnomaly + a0) % (Math.PI * 2.0);
+            }
+            double ta = Vector3d.Angle(ecc, dir) * (Math.PI / 180.0);
+            if (Vector3d.Dot(Vector3d.Cross(ecc, dir), o.GetOrbitNormal()) < 0.0) ta = Math.PI * 2.0 - ta;
+            return ta;
         }
 
         private void WarpToNextNode()
@@ -519,8 +485,15 @@ namespace VectorHUD.Widgets
         public void ToggleExecNode()
         {
             if (!_mj.HasVesselMechJeb) return;
-            if (_mj.IsNodeExecuting()) _mj.AbortNodeExecution();
-            else _mj.ExecuteNextNode();
+            if (_mj.IsNodeExecuting()) _mnvBridge.AbortExecution();
+            else _mnvBridge.ExecuteOneNode();
+        }
+
+        public void ExecuteAllNodes()
+        {
+            if (!_mj.HasVesselMechJeb) return;
+            if (_mj.IsNodeExecuting()) _mnvBridge.AbortExecution();
+            else _mnvBridge.ExecuteAllNodes();
         }
 
         private void ApplySideLayout(bool flippedLeft)
@@ -533,7 +506,6 @@ namespace VectorHUD.Widgets
             {
                 if (_lastHasNode)
                 {
-                    // Place Node section on LEFT directly next to left-opening TUNE wing; dV on RIGHT!
                     VectorResources.SetTopLeft(nodeRt, 0f, 0f, 166f, 118f);
                     VectorResources.SetTopLeft(seamRt, 166f, 0f, 1f, 118f);
                     VectorResources.SetTopLeft(_sec1Rt, 167f, 0f, 136f, 118f);
@@ -543,11 +515,11 @@ namespace VectorHUD.Widgets
                     VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 136f, 118f);
                 }
 
-                VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 5f, 6f, 12f, 16f);
-                VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 20f, 6f, 16f, 17f);
-                VectorResources.SetTopLeft(slRt, 39f, 10f, 62f, 9f);
-                VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 104f, 6f, 16f, 17f);
-                VectorResources.SetTopLeft(_stepValLbl.rectTransform, 122f, 7f, 20f, 14f);
+                VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 4f, 4f, 13f, 16f);
+                VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 19f, 4f, 16f, 16f);
+                VectorResources.SetTopLeft(slRt, 38f, 8f, 80f, 8f);
+                VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 121f, 4f, 16f, 16f);
+                VectorResources.SetTopLeft(_stepValLbl.rectTransform, 139f, 5f, 28f, 14f);
             }
             else
             {
@@ -555,23 +527,15 @@ namespace VectorHUD.Widgets
                 VectorResources.SetTopLeft(seamRt, 136f, 0f, 1f, 118f);
                 VectorResources.SetTopLeft(nodeRt, 137f, 0f, 166f, 118f);
 
-                VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 6f, 6f, 16f, 17f);
-                VectorResources.SetTopLeft(slRt, 25f, 10f, 66f, 9f);
-                VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 94f, 6f, 16f, 17f);
-                VectorResources.SetTopLeft(_stepValLbl.rectTransform, 112f, 7f, 20f, 14f);
-                VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 133f, 6f, 12f, 16f);
+                VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 5f, 4f, 16f, 16f);
+                VectorResources.SetTopLeft(slRt, 24f, 8f, 82f, 8f);
+                VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 109f, 4f, 16f, 16f);
+                VectorResources.SetTopLeft(_stepValLbl.rectTransform, 127f, 5f, 26f, 14f);
+                VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 155f, 4f, 13f, 16f);
             }
         }
 
         private void DeleteFirstNode() => GetFirstNode()?.RemoveSelf();
-
-        private void DeleteAllNodes()
-        {
-            Vessel v = FlightGlobals.ActiveVessel;
-            if (v?.patchedConicSolver == null) return;
-            while (v.patchedConicSolver.maneuverNodes.Count > 0)
-                v.patchedConicSolver.maneuverNodes[0].RemoveSelf();
-        }
 
         public void UpdateFrame(Vessel v)
         {
@@ -606,7 +570,7 @@ namespace VectorHUD.Widgets
             }
             else _atmoTag.text = _atmoMode == 1 ? "VAC" : "1.0a";
 
-            // Section 2: Context Auto-Hide when no Maneuver Node exists (anchors right edge when on right side!)
+            // Section 2: Context Auto-Hide when no Maneuver Node exists
             ManeuverNode node = GetFirstNode();
             bool hasNode = node != null;
             if (hasNode != _lastHasNode)
@@ -620,18 +584,32 @@ namespace VectorHUD.Widgets
             }
 
             double reqDv = hasNode ? node.GetBurnVector(v.orbit).magnitude : 0.0;
-            _marginBar.ProgressEnd = stageDv > 1.0 ? Mathf.Clamp01((float)(reqDv / stageDv)) : 0f;
-            _marginBar.SetVerticesDirty();
+            float marginEnd = stageDv > 1.0 ? Mathf.Clamp01((float)(reqDv / stageDv)) : 0f;
+            if (Mathf.Abs(marginEnd - _lastMarginEnd) > 0.004f)
+            {
+                _lastMarginEnd = marginEnd;
+                _marginBar.ProgressEnd = marginEnd;
+                _marginBar.SetVerticesDirty();
+            }
 
             if (!hasNode) return;
 
+            int nodeCnt = v.patchedConicSolver.maneuverNodes.Count;
             double tToNode = node.UT - Planetarium.GetUniversalTime();
             double estBurn = (v.VesselDeltaV != null && v.VesselDeltaV.OperatingStageInfo.Count > 0 && v.VesselDeltaV.OperatingStageInfo[0].startMass > 0)
                 ? (reqDv / Math.Max(0.1, twr * 9.81)) : 0.0;
 
             _fmt.Clear(); _fmt.AppendFixed(reqDv, 1, true); _fmt.Append(" m/s"); _fmt.Commit(_nodeDvLbl);
             _fmt.FormatDurationCompact(tToNode, true); _fmt.Commit(_tNodeLbl);
-            _fmt.Clear(); _fmt.AppendFixed(estBurn, 1); _fmt.Append('s'); _fmt.Commit(_burnTimeLbl);
+
+            string mjBurn = _mnvBridge != null && _mnvBridge.IsAvailable ? _mnvBridge.GetNextNodeBurnTimeText() : null;
+            if (!string.IsNullOrEmpty(mjBurn))
+                _burnTimeLbl.text = mjBurn;
+            else
+            {
+                _fmt.Clear(); _fmt.AppendFixed(estBurn, 1); _fmt.Append('s'); _fmt.Commit(_burnTimeLbl);
+            }
+
             _fmt.Clear(); _fmt.Append("IN "); _fmt.FormatDurationCompact(tToNode - estBurn * 0.5); _fmt.Commit(_startInLbl);
 
             double rem = stageDv - reqDv;
@@ -647,26 +625,63 @@ namespace VectorHUD.Widgets
             }
 
             bool burning = _mj.IsNodeExecuting();
-            _nodePhaseLbl.text = burning ? ("NODE #1 · " + _mj.GetNodeStateLabel()) : (_mj.HasVesselMechJeb ? "NODE #1 · RDY" : "NODE #1 · MAN");
+            string tag = nodeCnt > 1 ? $"#1/{nodeCnt}" : "NODE #1";
+            _nodePhaseLbl.text = burning ? ($"{tag} · " + _mj.GetNodeStateLabel()) : (_mj.HasVesselMechJeb ? $"{tag} · RDY" : $"{tag} · MAN");
             _nodePhaseLbl.color = burning ? VectorResources.Danger : VectorResources.FgMuted;
 
             if (burning)
             {
-                _execLbl.text = "STOP";
+                if (_execLbl.text != "STOP") _execLbl.text = "STOP";
                 VectorResources.SetButtonStyle(_execBg, _execLbl, VectorResources.DangerFill, VectorResources.Danger, VectorResources.Danger);
             }
             else
             {
-                _execLbl.text = "EXEC";
+                if (_execLbl.text != "EXEC") _execLbl.text = "EXEC";
                 VectorResources.SetButtonStyle(_execBg, _execLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
+            }
+
+            bool showTrj = _trj != null && _trj.IsInstalled && _trj.HasImpact && (_trj.HasTarget || _trj.IsAtmoImpact);
+            if (_trjErrLbl.gameObject.activeSelf != showTrj)
+                _trjErrLbl.gameObject.SetActive(showTrj);
+            if (showTrj)
+            {
+                _fmt.Clear();
+                if (_trj.HasTarget)
+                {
+                    _fmt.Append("ERR ");
+                    AppendCompactMeters(_trj.TargetDistMeters);
+                    if (_trj.MaxGForce >= 0.5f) { _fmt.Append(" · "); _fmt.AppendFixed(_trj.MaxGForce, 1); _fmt.Append('G'); }
+                    _trjErrLbl.color = _trj.TargetDistMeters < 1000.0 ? VectorResources.Ok
+                        : (_trj.TargetDistMeters < 10000.0 ? VectorResources.Amber : VectorResources.Fg2);
+                }
+                else
+                {
+                    _fmt.Append("IMP ");
+                    _fmt.AppendDurationCompact(_trj.TimeTillImpact);
+                    if (_trj.MaxGForce >= 0.5f) { _fmt.Append(" · "); _fmt.AppendFixed(_trj.MaxGForce, 1); _fmt.Append('G'); }
+                    _trjErrLbl.color = _trj.MaxGForce > 5f ? VectorResources.Danger : VectorResources.Amber;
+                }
+                _fmt.Commit(_trjErrLbl);
             }
 
             if (Frame.IsWingOpen)
             {
-                if (!_proInp.isFocused) VectorResources.SetInputTextQuiet(_proInp, node.DeltaV.z.ToString("+0.0;-0.0;0.0"));
-                if (!_nmlInp.isFocused) VectorResources.SetInputTextQuiet(_nmlInp, node.DeltaV.y.ToString("+0.0;-0.0;0.0"));
-                if (!_radInp.isFocused) VectorResources.SetInputTextQuiet(_radInp, node.DeltaV.x.ToString("+0.0;-0.0;0.0"));
+                RefreshTuneMultiNodeControls();
+                ManeuverNode sel = GetSelectedTuneNode();
+                if (sel != null)
+                {
+                    if (!_proInp.isFocused) VectorResources.SetInputTextQuiet(_proInp, sel.DeltaV.z.ToString("+0.0;-0.0;0.0"));
+                    if (!_nmlInp.isFocused) VectorResources.SetInputTextQuiet(_nmlInp, sel.DeltaV.y.ToString("+0.0;-0.0;0.0"));
+                    if (!_radInp.isFocused) VectorResources.SetInputTextQuiet(_radInp, sel.DeltaV.x.ToString("+0.0;-0.0;0.0"));
+                }
             }
+        }
+
+        private void AppendCompactMeters(double m)
+        {
+            if (m < 1000.0) { _fmt.AppendFixed(m, 0); _fmt.Append(" m"); }
+            else if (m < 1e6) { _fmt.AppendFixed(m / 1000.0, 2); _fmt.Append(" km"); }
+            else { _fmt.AppendFixed(m / 1e6, 2); _fmt.Append(" Mm"); }
         }
     }
 }

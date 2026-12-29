@@ -35,7 +35,9 @@ namespace VectorHUD.Widgets
         private TextMeshProUGUI _profTagLbl, _tgtInfoLbl, _timerLbl;
         private TMP_InputField _inpAlt, _inpInc, _inpAp, _inpAtt, _inpFpa, _inpLan;
         private TMP_InputField _inpTCount, _inpLanDiff, _inpPhase;
-        private GameObject _pvgOrbitRow, _timerRow;
+        private GameObject _pvgOrbitRow, _classicApGuardQuickRow, _timerRow;
+        private VectorRectGraphic _qApgBg, _qApgAutoBg;
+        private TextMeshProUGUI _qApgLbl, _qApgAutoLbl, _qApgInfoLbl;
         private VectorRectGraphic _ovrWarpBg, _toPlaneBg, _toRdvBg;
         private TextMeshProUGUI _ovrWarpLbl, _toPlaneLbl, _toRdvLbl;
         private readonly VectorRectGraphic[] _qBgs = new VectorRectGraphic[5];
@@ -43,13 +45,17 @@ namespace VectorHUD.Widgets
 
         // TAB 2: PATH (Classic + PVG)
         private GameObject _classicPathGo, _pvgPathGo, _autoTurnBox, _manTurnBox;
+        private GameObject _apgWellGo, _apgParamsGo, _apgManTargetGo;
         private VectorAscentCurveGraphic _curve;
         private TextMeshProUGUI _curveMetaLbl, _slAltLbl, _slVelLbl, _slShapeLbl, _pvgStatsLbl;
-        private VectorRectGraphic _autoTurnBg;
-        private TextMeshProUGUI _autoTurnLbl;
+        private VectorRectGraphic _autoTurnBg, _apgEnBg, _apgAutoBg;
+        private TextMeshProUGUI _autoTurnLbl, _apgEnLbl, _apgAutoLbl, _apgAutoTargetLbl, _apgLiveLbl;
         private TMP_InputField _inpEndAng, _inpShape, _inpManStartAlt, _inpManStartVel, _inpManEndAlt;
+        private TMP_InputField _inpApgTarget, _inpApgMaxPitch;
         private Slider _slAlt, _slVel, _slShape;
         private bool _suppressSliders;
+        private bool _apgUiBuilt;
+        private int _lastApgStateHash = int.MinValue;
 
         // PVG controls
         private TMP_InputField _inpPvgMinDv, _inpPvgLastStg, _inpPvgOptStg, _inpPvgUnguided;
@@ -112,6 +118,27 @@ namespace VectorHUD.Widgets
                 SyncFromMechJeb(FlightGlobals.ActiveVessel, true);
                 OnVisibilityChanged?.Invoke();
             }
+        }
+
+        /// <summary>
+        /// Seamless 1-click integration from TWP Transfer Window Planner:
+        /// Applies target Ejection Inclination & Ejection LAN directly into MechJeb Ascent Guidance
+        /// and opens the Launch popup on the TARGET tab.
+        /// </summary>
+        public void ApplyTransferWindowTarget(double inclinationDeg, double lanDeg)
+        {
+            if (_asc != null && _asc.IsAvailable)
+            {
+                _asc.SetSettingDouble("DesiredInclination", Math.Round(inclinationDeg, 2));
+                _asc.SetSettingDouble("DesiredLan", Math.Round(((lanDeg % 360.0) + 360.0) % 360.0, 2));
+            }
+            SwitchTab(0);
+            if (!_popup.IsOpen)
+            {
+                _popup.Show();
+                OnVisibilityChanged?.Invoke();
+            }
+            SyncFromMechJeb(FlightGlobals.ActiveVessel, true);
         }
 
         public void UpdateFrame(Vessel v)
@@ -236,6 +263,28 @@ namespace VectorHUD.Widgets
             _inpLan = CreateField(_pvgOrbitRow.transform, "Lan", 314f, 0f, 44f, v => _asc.SetSettingText("DesiredLan", v));
             CreateUnit(_pvgOrbitRow.transform, "°", 360f, 0f, 10f);
 
+            // Row 2 inside ORBIT well (Classic Ap Guard quick sync bar — hidden in PVG or when ApGuard absent)
+            _classicApGuardQuickRow = VectorResources.CreateUIObject("ClscApgRow", orbWell.transform);
+            VectorResources.SetTopLeft(_classicApGuardQuickRow.GetComponent<RectTransform>(), 0f, 39f, 376f, 18f);
+
+            VectorResources.CreateButton("QApgEn", _classicApGuardQuickRow.transform, "AP GUARD", 7.1f, () =>
+            {
+                _asc.ApGuardEnabled = !_asc.ApGuardEnabled;
+                SyncFromMechJeb(FlightGlobals.ActiveVessel, false);
+            }, out _qApgBg, out _qApgLbl);
+            VectorResources.SetTopLeft(_qApgBg.rectTransform, 6f, 0f, 64f, 17f);
+
+            VectorResources.CreateButton("QApgAuto", _classicApGuardQuickRow.transform, "AUTO", 7.1f, () =>
+            {
+                _asc.ApGuardAutoTarget = !_asc.ApGuardAutoTarget;
+                SyncFromMechJeb(FlightGlobals.ActiveVessel, true);
+            }, out _qApgAutoBg, out _qApgAutoLbl);
+            VectorResources.SetTopLeft(_qApgAutoBg.rectTransform, 74f, 0f, 38f, 17f);
+
+            _qApgInfoLbl = VectorResources.CreateText("QApgInfo", _classicApGuardQuickRow.transform, "", 7.4f, VectorResources.FgMuted, TextAlignmentOptions.Right, FontStyles.Bold, true);
+            VectorResources.SetTopLeft(_qApgInfoLbl.rectTransform, 118f, 0f, 252f, 17f);
+            _classicApGuardQuickRow.SetActive(false);
+
             // Section 2: LAUNCH WINDOW (y=66..132)
             var winWell = VectorResources.CreatePanel("WinWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
             VectorResources.SetTopLeft(winWell.rectTransform, 0f, 66f, 376f, 64f);
@@ -321,18 +370,27 @@ namespace VectorHUD.Widgets
             _classicPathGo = VectorResources.CreateUIObject("ClassicPath", p);
             VectorResources.Stretch(_classicPathGo.GetComponent<RectTransform>());
 
+            _apgUiBuilt = _asc != null && _asc.IsApGuardInstalled;
+            float curveH = _apgUiBuilt ? 48f : 66f;
+            float ctrlY = _apgUiBuilt ? 51f : 70f;
+            float ctrlH = _apgUiBuilt ? 84f : 92f;
+            float row1Y = _apgUiBuilt ? 4f : 5f;
+            float boxY = _apgUiBuilt ? 23f : 26f;
+            float subRow2Y = _apgUiBuilt ? 19f : 21f;
+            float shpY = _apgUiBuilt ? 63f : 70f;
+
             var cvGo = VectorResources.CreateUIObject("CurveBox", _classicPathGo.transform);
-            VectorResources.SetTopLeft(cvGo.GetComponent<RectTransform>(), 0f, 0f, 376f, 66f);
+            VectorResources.SetTopLeft(cvGo.GetComponent<RectTransform>(), 0f, 0f, 376f, curveH);
             _curve = cvGo.AddComponent<VectorAscentCurveGraphic>();
             _curve.raycastTarget = false;
 
             var metaBg = VectorResources.CreatePanel("MetaBg", cvGo.transform, new Color(0.024f, 0.031f, 0.043f, 0.78f), Color.clear, 0f);
-            VectorResources.SetTopLeft(metaBg.rectTransform, 146f, 49f, 226f, 14f);
+            VectorResources.SetTopLeft(metaBg.rectTransform, 146f, curveH - 16f, 226f, 13f);
             _curveMetaLbl = VectorResources.CreateText("CM", metaBg.transform, "START 11 km · 178 m/s · END 119 km", 7.1f, VectorResources.Fg2, TextAlignmentOptions.Right);
             VectorResources.Stretch(_curveMetaLbl.rectTransform, 3f, 0f, 4f, 0f);
 
             var ctrlWell = VectorResources.CreatePanel("CtrlWell", _classicPathGo.transform, VectorResources.WellBg, VectorResources.Line, 1f);
-            VectorResources.SetTopLeft(ctrlWell.rectTransform, 0f, 70f, 376f, 92f);
+            VectorResources.SetTopLeft(ctrlWell.rectTransform, 0f, ctrlY, 376f, ctrlH);
 
             // Row 1: AUTO TURN | END° | SHP%
             VectorResources.CreateButton("AutoTurn", ctrlWell.transform, "AUTO TURN", 7.4f, () =>
@@ -340,14 +398,14 @@ namespace VectorHUD.Widgets
                 _asc.SetSettingBool("AutoPath", !_asc.GetSettingBool("AutoPath"));
                 SyncFromMechJeb(FlightGlobals.ActiveVessel, true);
             }, out _autoTurnBg, out _autoTurnLbl);
-            VectorResources.SetTopLeft(_autoTurnBg.rectTransform, 6f, 5f, 84f, 17f);
+            VectorResources.SetTopLeft(_autoTurnBg.rectTransform, 6f, row1Y, 84f, 17f);
 
-            CreateLbl(ctrlWell.transform, "END", 206f, 5f, 28f);
-            _inpEndAng = CreateField(ctrlWell.transform, "EndA", 236f, 5f, 34f, v => { _asc.SetSettingText("TurnEndAngle", v); RedrawCurve(FlightGlobals.ActiveVessel); });
-            CreateUnit(ctrlWell.transform, "°", 272f, 5f, 10f);
+            CreateLbl(ctrlWell.transform, "END", 206f, row1Y, 28f);
+            _inpEndAng = CreateField(ctrlWell.transform, "EndA", 236f, row1Y, 34f, v => { _asc.SetSettingText("TurnEndAngle", v); RedrawCurve(FlightGlobals.ActiveVessel); });
+            CreateUnit(ctrlWell.transform, "°", 272f, row1Y, 10f);
 
-            CreateLbl(ctrlWell.transform, "SHP", 290f, 5f, 28f);
-            _inpShape = CreateField(ctrlWell.transform, "Shp", 320f, 5f, 38f, v =>
+            CreateLbl(ctrlWell.transform, "SHP", 290f, row1Y, 28f);
+            _inpShape = CreateField(ctrlWell.transform, "Shp", 320f, row1Y, 38f, v =>
             {
                 _asc.SetSettingText("TurnShapeExponent", v);
                 if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct))
@@ -358,11 +416,11 @@ namespace VectorHUD.Widgets
                 }
                 RedrawCurve(FlightGlobals.ActiveVessel);
             });
-            CreateUnit(ctrlWell.transform, "%", 360f, 5f, 12f);
+            CreateUnit(ctrlWell.transform, "%", 360f, row1Y, 12f);
 
             // Auto-Turn sliders (exact MechJeb2 AutoTurnPerc & AutoTurnSpdFactor ranges!)
             _autoTurnBox = VectorResources.CreateUIObject("AutoSliders", ctrlWell.transform);
-            VectorResources.SetTopLeft(_autoTurnBox.GetComponent<RectTransform>(), 6f, 26f, 364f, 40f);
+            VectorResources.SetTopLeft(_autoTurnBox.GetComponent<RectTransform>(), 6f, boxY, 364f, 38f);
 
             CreateLbl(_autoTurnBox.transform, "ALT", 0f, 0f, 34f);
             _slAlt = CreateCompactSlider(_autoTurnBox.transform, "SlAlt", 38f, 3f, 264f, 1f, 210f, val =>
@@ -374,19 +432,19 @@ namespace VectorHUD.Widgets
             _slAltLbl = VectorResources.CreateText("AlL", _autoTurnBox.transform, "11 km", 7.6f, VectorResources.FgMuted, TextAlignmentOptions.Right);
             VectorResources.SetTopLeft(_slAltLbl.rectTransform, 306f, 0f, 58f, 16f);
 
-            CreateLbl(_autoTurnBox.transform, "VEL", 0f, 21f, 34f);
-            _slVel = CreateCompactSlider(_autoTurnBox.transform, "SlVel", 38f, 24f, 264f, 8f, 160f, val =>
+            CreateLbl(_autoTurnBox.transform, "VEL", 0f, subRow2Y, 34f);
+            _slVel = CreateCompactSlider(_autoTurnBox.transform, "SlVel", 38f, subRow2Y + 3f, 264f, 8f, 160f, val =>
             {
                 if (_suppressSliders) return;
                 _asc.SetSettingFloat("AutoTurnSpdFactor", Mathf.Floor(val) / 2f);
                 RedrawCurve(FlightGlobals.ActiveVessel);
             });
             _slVelLbl = VectorResources.CreateText("VeL", _autoTurnBox.transform, "178 m/s", 7.6f, VectorResources.FgMuted, TextAlignmentOptions.Right);
-            VectorResources.SetTopLeft(_slVelLbl.rectTransform, 306f, 21f, 58f, 16f);
+            VectorResources.SetTopLeft(_slVelLbl.rectTransform, 306f, subRow2Y, 58f, 16f);
 
             // Manual-Turn direct fields (shown when AUTO TURN is OFF)
             _manTurnBox = VectorResources.CreateUIObject("ManInputs", ctrlWell.transform);
-            VectorResources.SetTopLeft(_manTurnBox.GetComponent<RectTransform>(), 6f, 26f, 364f, 40f);
+            VectorResources.SetTopLeft(_manTurnBox.GetComponent<RectTransform>(), 6f, boxY, 364f, 38f);
 
             CreateLbl(_manTurnBox.transform, "START", 0f, 0f, 44f);
             _inpManStartAlt = CreateField(_manTurnBox.transform, "Msa", 48f, 0f, 44f, v => { _asc.SetSettingText("TurnStartAltitude", v); RedrawCurve(FlightGlobals.ActiveVessel); });
@@ -394,14 +452,14 @@ namespace VectorHUD.Widgets
             _inpManStartVel = CreateField(_manTurnBox.transform, "Msv", 122f, 0f, 48f, v => { _asc.SetSettingText("TurnStartVelocity", v); RedrawCurve(FlightGlobals.ActiveVessel); });
             CreateUnit(_manTurnBox.transform, "m/s", 173f, 0f, 24f);
 
-            CreateLbl(_manTurnBox.transform, "END ALT", 0f, 21f, 52f);
-            _inpManEndAlt = CreateField(_manTurnBox.transform, "Mea", 56f, 21f, 50f, v => { _asc.SetSettingText("TurnEndAltitude", v); RedrawCurve(FlightGlobals.ActiveVessel); });
-            CreateUnit(_manTurnBox.transform, "km", 109f, 21f, 18f);
+            CreateLbl(_manTurnBox.transform, "END ALT", 0f, subRow2Y, 52f);
+            _inpManEndAlt = CreateField(_manTurnBox.transform, "Mea", 56f, subRow2Y, 50f, v => { _asc.SetSettingText("TurnEndAltitude", v); RedrawCurve(FlightGlobals.ActiveVessel); });
+            CreateUnit(_manTurnBox.transform, "km", 109f, subRow2Y, 18f);
             _manTurnBox.SetActive(false);
 
             // Bottom Shape slider (always visible in Classic)
-            CreateLbl(ctrlWell.transform, "SHP", 6f, 70f, 34f);
-            _slShape = CreateCompactSlider(ctrlWell.transform, "SlShp", 44f, 73f, 264f, 0f, 100f, val =>
+            CreateLbl(ctrlWell.transform, "SHP", 6f, shpY, 34f);
+            _slShape = CreateCompactSlider(ctrlWell.transform, "SlShp", 44f, shpY + 3f, 264f, 0f, 100f, val =>
             {
                 if (_suppressSliders) return;
                 double rounded = Math.Round(val, 1);
@@ -410,7 +468,68 @@ namespace VectorHUD.Widgets
                 RedrawCurve(FlightGlobals.ActiveVessel);
             });
             _slShapeLbl = VectorResources.CreateText("ShL", ctrlWell.transform, "50%", 7.6f, VectorResources.FgMuted, TextAlignmentOptions.Right);
-            VectorResources.SetTopLeft(_slShapeLbl.rectTransform, 312f, 70f, 58f, 16f);
+            VectorResources.SetTopLeft(_slShapeLbl.rectTransform, 312f, shpY, 58f, 16f);
+
+            // Classic Ap Guard bar (soft-optional; zero dead space if MechJebClassicApGuard is not installed)
+            if (_apgUiBuilt)
+            {
+                var apgWell = VectorResources.CreatePanel("ApGuardWell", _classicPathGo.transform, VectorResources.WellBg, VectorResources.Line, 1f);
+                VectorResources.SetTopLeft(apgWell.rectTransform, 0f, 138f, 376f, 26f);
+                _apgWellGo = apgWell.gameObject;
+
+                VectorResources.CreateButton("ApgEn", apgWell.transform, "AP GUARD", 7.1f, () =>
+                {
+                    _asc.ApGuardEnabled = !_asc.ApGuardEnabled;
+                    SyncFromMechJeb(FlightGlobals.ActiveVessel, false);
+                }, out _apgEnBg, out _apgEnLbl);
+                VectorResources.SetTopLeft(_apgEnBg.rectTransform, 5f, 4f, 64f, 18f);
+
+                _apgParamsGo = VectorResources.CreateUIObject("ApgParams", apgWell.transform);
+                VectorResources.Stretch(_apgParamsGo.GetComponent<RectTransform>());
+
+                VectorResources.CreateButton("ApgAuto", _apgParamsGo.transform, "AUTO", 7.1f, () =>
+                {
+                    _asc.ApGuardAutoTarget = !_asc.ApGuardAutoTarget;
+                    SyncFromMechJeb(FlightGlobals.ActiveVessel, true);
+                }, out _apgAutoBg, out _apgAutoLbl);
+                VectorResources.SetTopLeft(_apgAutoBg.rectTransform, 73f, 4f, 38f, 18f);
+
+                // Fixed-width T-AP slot (115..194) so switching AUTO <-> MAN never shifts MAX or live readout
+                _apgAutoTargetLbl = VectorResources.CreateText("ApgAutoT", _apgParamsGo.transform, "12-35s", 7.4f, VectorResources.FgMuted, TextAlignmentOptions.Left);
+                VectorResources.SetTopLeft(_apgAutoTargetLbl.rectTransform, 116f, 4f, 78f, 18f);
+
+                _apgManTargetGo = VectorResources.CreateUIObject("ApgManT", _apgParamsGo.transform);
+                VectorResources.Stretch(_apgManTargetGo.GetComponent<RectTransform>());
+                CreateLbl(_apgManTargetGo.transform, "TAP", 115f, 4f, 24f);
+                _inpApgTarget = CreateField(_apgManTargetGo.transform, "ApgT", 141f, 4f, 38f, v =>
+                {
+                    if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double sec))
+                    {
+                        _asc.ApGuardManualTarget = sec;
+                    }
+                    Quiet(_inpApgTarget, _asc.ApGuardManualTarget.ToString("0.#", CultureInfo.InvariantCulture));
+                    _lastApgStateHash = int.MinValue;
+                    SyncFromMechJeb(FlightGlobals.ActiveVessel, false);
+                });
+                CreateUnit(_apgManTargetGo.transform, "s", 181f, 4f, 10f);
+                _apgManTargetGo.SetActive(false);
+
+                CreateLbl(_apgParamsGo.transform, "MAX", 198f, 4f, 26f);
+                _inpApgMaxPitch = CreateField(_apgParamsGo.transform, "ApgM", 226f, 4f, 34f, v =>
+                {
+                    if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double deg))
+                    {
+                        _asc.ApGuardMaxPitch = deg;
+                    }
+                    Quiet(_inpApgMaxPitch, _asc.ApGuardMaxPitch.ToString("0.#", CultureInfo.InvariantCulture));
+                    _lastApgStateHash = int.MinValue;
+                    SyncFromMechJeb(FlightGlobals.ActiveVessel, false);
+                });
+                CreateUnit(_apgParamsGo.transform, "°", 262f, 4f, 10f);
+
+                _apgLiveLbl = VectorResources.CreateText("ApgLive", _apgParamsGo.transform, "", 7.3f, VectorResources.FgMuted, TextAlignmentOptions.Right, FontStyles.Bold, true);
+                VectorResources.SetTopLeft(_apgLiveLbl.rectTransform, 276f, 4f, 95f, 18f);
+            }
 
             // PVG PATH PANE
             _pvgPathGo = VectorResources.CreateUIObject("PvgPath", p);
@@ -795,6 +914,12 @@ namespace VectorHUD.Widgets
             // TAB 1: TARGET
             _profTagLbl.text = pvg ? "PVG" : "CLASSIC";
             _pvgOrbitRow.SetActive(pvg);
+            bool showApGuard = !pvg && _apgUiBuilt;
+            _classicApGuardQuickRow.SetActive(showApGuard);
+            if (showApGuard)
+            {
+                SyncApGuardControls(engaged);
+            }
             _timerRow.SetActive(timed);
             _ovrWarpBg.gameObject.SetActive(!timed);
             if (timed)
@@ -906,6 +1031,11 @@ namespace VectorHUD.Widgets
             Quiet(_inpManStartAlt, _asc.GetSettingText("TurnStartAltitude"));
             Quiet(_inpManStartVel, _asc.GetSettingText("TurnStartVelocity"));
             Quiet(_inpManEndAlt, _asc.GetSettingText("TurnEndAltitude"));
+            if (_apgUiBuilt)
+            {
+                Quiet(_inpApgTarget, _asc.ApGuardManualTarget.ToString("0.#", CultureInfo.InvariantCulture));
+                Quiet(_inpApgMaxPitch, _asc.ApGuardMaxPitch.ToString("0.#", CultureInfo.InvariantCulture));
+            }
 
             Quiet(_inpPvgMinDv, _asc.GetSettingText("MinDeltaV"));
             Quiet(_inpPvgLastStg, _asc.GetSettingText("LastStage"));
@@ -940,6 +1070,131 @@ namespace VectorHUD.Widgets
             Quiet(_inpFairFlx, _asc.GetStagingText("FairingMaxAerothermalFlux"));
             Quiet(_inpHotLead, _asc.GetStagingText("HotStagingLeadTime"));
             Quiet(_inpSrbLead, _asc.GetStagingText("DropSolidsLeadTime"));
+        }
+
+        private void SyncApGuardControls(bool engaged)
+        {
+            bool enabled = _asc.ApGuardEnabled;
+            bool autoTarget = _asc.ApGuardAutoTarget;
+            double manualSec = _asc.ApGuardManualTarget;
+            double maxPitch = _asc.ApGuardMaxPitch;
+
+            bool isActive = false;
+            bool isArmed = false;
+            double liftDeg = 0.0;
+            double signedTAp = 0.0;
+            double targetTAp = 0.0;
+            bool hasTel = engaged && enabled && _asc.TryGetApGuardTelemetry(
+                out isActive,
+                out isArmed,
+                out liftDeg,
+                out _,
+                out signedTAp,
+                out targetTAp);
+
+            if (!hasTel)
+            {
+                isActive = false;
+                isArmed = false;
+                liftDeg = 0.0;
+                signedTAp = 0.0;
+                targetTAp = 0.0;
+            }
+
+            // Tab 1 quick row + Tab 2 path row toggles
+            StyleToggle(_qApgBg, _qApgLbl, enabled, isActive);
+            StyleToggle(_apgEnBg, _apgEnLbl, enabled, isActive);
+
+            _qApgAutoBg.gameObject.SetActive(enabled);
+            _apgParamsGo.SetActive(enabled);
+
+            if (enabled)
+            {
+                string modeStr = autoTarget ? "AUTO" : "MAN";
+                _qApgAutoLbl.text = modeStr;
+                _apgAutoLbl.text = modeStr;
+                Color modeFill = autoTarget ? VectorResources.AccentFill : VectorResources.Surface1;
+                Color modeBorder = autoTarget ? VectorResources.Accent : VectorResources.Line;
+                Color modeFg = autoTarget ? VectorResources.Accent : VectorResources.Fg2;
+                VectorResources.SetButtonStyle(_qApgAutoBg, _qApgAutoLbl, modeFill, modeBorder, modeFg);
+                VectorResources.SetButtonStyle(_apgAutoBg, _apgAutoLbl, modeFill, modeBorder, modeFg);
+
+                _apgAutoTargetLbl.gameObject.SetActive(autoTarget);
+                _apgManTargetGo.SetActive(!autoTarget);
+            }
+
+            // Compute compact integer state hash so TMP strings only rebuild when rounded values change
+            int liftTenths = (int)Math.Round(liftDeg * 10.0);
+            int signedSec = (int)Math.Round(signedTAp);
+            int targetSec = (int)Math.Round(targetTAp);
+            int manInt = (int)Math.Round(manualSec);
+            int maxInt = (int)Math.Round(maxPitch);
+
+            int hash = (enabled ? 1 : 0) |
+                       ((autoTarget ? 1 : 0) << 1) |
+                       ((hasTel ? 1 : 0) << 2) |
+                       ((isActive ? 1 : 0) << 3) |
+                       ((isArmed ? 1 : 0) << 4);
+            unchecked
+            {
+                hash = (hash * 397) ^ liftTenths;
+                hash = (hash * 397) ^ signedSec;
+                hash = (hash * 397) ^ targetSec;
+                hash = (hash * 397) ^ manInt;
+                hash = (hash * 397) ^ maxInt;
+            }
+
+            if (hash == _lastApgStateHash)
+            {
+                return;
+            }
+            _lastApgStateHash = hash;
+
+            Quiet(_inpApgTarget, manualSec.ToString("0.#", CultureInfo.InvariantCulture));
+            Quiet(_inpApgMaxPitch, maxPitch.ToString("0.#", CultureInfo.InvariantCulture));
+
+            if (!enabled)
+            {
+                _qApgInfoLbl.text = string.Empty;
+                _apgLiveLbl.text = string.Empty;
+                return;
+            }
+
+            // Auto target label inside PATH well
+            if (autoTarget)
+            {
+                _apgAutoTargetLbl.text = (hasTel && targetSec > 0)
+                    ? $"TGT {targetSec}s"
+                    : "12-35s";
+            }
+
+            // Live status readouts (no idle status filler; amber only on active pitch takeover)
+            if (hasTel && isActive)
+            {
+                string liftStr = (liftTenths * 0.1).ToString("0.0", CultureInfo.InvariantCulture);
+                _apgLiveLbl.text = $"+{liftStr}° · {signedSec}s";
+                _apgLiveLbl.color = VectorResources.Amber;
+
+                _qApgInfoLbl.text = $"+{liftStr}° · TAP {signedSec}s";
+                _qApgInfoLbl.color = VectorResources.Amber;
+            }
+            else if (hasTel && isArmed)
+            {
+                _apgLiveLbl.text = $"TAP {signedSec}s";
+                _apgLiveLbl.color = VectorResources.FgMuted;
+
+                _qApgInfoLbl.text = $"TAP {signedSec}s · MAX {maxInt}°";
+                _qApgInfoLbl.color = VectorResources.FgMuted;
+            }
+            else
+            {
+                _apgLiveLbl.text = string.Empty;
+
+                _qApgInfoLbl.text = autoTarget
+                    ? $"12-35s · MAX {maxInt}°"
+                    : $"{manInt}s · MAX {maxInt}°";
+                _qApgInfoLbl.color = VectorResources.FgMuted;
+            }
         }
 
         private void RedrawCurve(Vessel v)
