@@ -229,6 +229,44 @@ namespace VectorHUD.Core
             AppendInt(secs, 2);
         }
 
+        public void FormatClockDays(double seconds, bool isMet)
+        {
+            Clear();
+            if (double.IsNaN(seconds) || double.IsInfinity(seconds))
+            {
+                Append("--");
+                return;
+            }
+
+            long total = (long)Math.Max(0.0, Math.Floor(seconds));
+            long days = total / 86400;
+
+            Append(isMet ? "T+ " : "UT ");
+            AppendInt(days, 2);
+            Append('d');
+        }
+
+        public void FormatClockTimeOnly(double seconds)
+        {
+            Clear();
+            if (double.IsNaN(seconds) || double.IsInfinity(seconds))
+            {
+                Append("--:--:--");
+                return;
+            }
+
+            long total = (long)Math.Max(0.0, Math.Floor(seconds));
+            long hrs = (total % 86400) / 3600;
+            long mins = (total % 3600) / 60;
+            long secs = total % 60;
+
+            AppendInt(hrs, 2);
+            Append(':');
+            AppendInt(mins, 2);
+            Append(':');
+            AppendInt(secs, 2);
+        }
+
         public void Commit(TMP_Text target)
         {
             if (target != null)

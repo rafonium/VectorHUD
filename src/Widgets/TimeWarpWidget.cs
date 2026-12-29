@@ -20,11 +20,12 @@ namespace VectorHUD.Widgets
         public WidgetFrame Frame { get; }
 
         private readonly TrajectoriesBridge _trj;
+        private readonly bool _hasTrj;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(32);
         private Action _onOpenPlanner;
 
-        private VectorRectGraphic _metBg, _pauseBg, _wingBtnBg, _modeBg, _killBg;
-        private TextMeshProUGUI _metLbl, _clockLbl, _pauseLbl, _wingBtnLbl, _modeLbl, _rateLbl;
+        private VectorRectGraphic _metBg, _pauseBg, _wingBtnBg, _modeBg, _killBg, _seamBg;
+        private TextMeshProUGUI _metLbl, _clockLbl, _clockLine2, _pauseLbl, _wingBtnLbl, _modeLbl, _rateLbl;
 
         private const int MaxPips = 12;
         private readonly VectorRectGraphic[] _pipBgs = new VectorRectGraphic[MaxPips];
@@ -33,6 +34,7 @@ namespace VectorHUD.Widgets
         private VectorRectGraphic _warpNodeBg, _warpEntryBg;
         private TextMeshProUGUI _warpNodeLbl, _warpEntryLbl, _warpEntrySubLbl;
 
+        private WidgetLayoutVariant _variant = WidgetLayoutVariant.Default;
         private bool _showUt;
         private int _lastPipCount = -1;
         private float _nextPoll;
@@ -40,10 +42,10 @@ namespace VectorHUD.Widgets
         public TimeWarpWidget(Transform canvasRoot, TrajectoriesBridge trj = null)
         {
             _trj = trj;
-            bool hasTrj = trj != null && trj.IsInstalled;
-            Frame = WidgetFrame.Create("timewarp", canvasRoot, 284f, 58f, hasTrj ? 212f : 156f);
+            _hasTrj = trj != null && trj.IsInstalled;
+            Frame = WidgetFrame.Create("timewarp", canvasRoot, 284f, 58f, _hasTrj ? 212f : 156f);
             BuildCore();
-            BuildQuickWarpWing(hasTrj);
+            BuildQuickWarpWing(_hasTrj);
             Frame.OnWingSideChanged += ApplySideLayout;
             ApplySideLayout(Frame.IsWingFlippedLeft);
         }
@@ -62,6 +64,10 @@ namespace VectorHUD.Widgets
             _clockLbl = VectorResources.CreateText("Clock", root, "T+ 00d 00:00:00", 11.5f, VectorResources.Fg, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
             VectorResources.SetTopLeft(_clockLbl.rectTransform, 48f, 4f, 182f, 20f);
 
+            _clockLine2 = VectorResources.CreateText("ClockL2", root, "00:00:00", 10.2f, VectorResources.Fg, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(_clockLine2.rectTransform, 5f, 36f, 94f, 16f);
+            _clockLine2.gameObject.SetActive(false);
+
             VectorResources.CreateButton("PauseBtn", root, "", 9.5f, TogglePause, out _pauseBg, out _pauseLbl);
             _pauseBg.Glyph = VectorGlyphType.Pause;
             _pauseBg.GlyphColor = VectorResources.Fg2;
@@ -71,8 +77,8 @@ namespace VectorHUD.Widgets
             VectorResources.CreateButton("QwToggle", root, "›", 10f, ToggleQuickWarp, out _wingBtnBg, out _wingBtnLbl);
             VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 259f, 5f, 19f, 18f);
 
-            var seam = VectorResources.CreatePanel("Seam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(seam.rectTransform, 0f, 28f, 284f, 1f);
+            _seamBg = VectorResources.CreatePanel("Seam", root, VectorResources.LineSoft, Color.clear, 0f);
+            VectorResources.SetTopLeft(_seamBg.rectTransform, 0f, 28f, 284f, 1f);
 
             // Row 2 (y = 33..52): RAIL/PHYS pill + 1x Kill + Clickable Warp Pips + Rate Readout
             _modeBg = VectorResources.CreatePanel("ModePill", root, VectorResources.WellBg, VectorResources.Line, 1f);
@@ -162,30 +168,213 @@ namespace VectorHUD.Widgets
             UpdateWingToggleVisual();
         }
 
-        private void ApplySideLayout(bool flippedLeft)
+        public void SetVariant(WidgetLayoutVariant variant)
         {
-            if (flippedLeft)
+            variant = VectorHudSettings.SanitizeVariant("timewarp", variant);
+            _variant = variant;
+            float ww = _hasTrj ? 212f : 156f;
+
+            _clockLine2.gameObject.SetActive(_variant == WidgetLayoutVariant.VerticalSlim);
+
+            switch (_variant)
             {
-                VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 6f, 5f, 19f, 18f);
-                VectorResources.SetTopLeft(_metBg.rectTransform, 28f, 5f, 36f, 18f);
-                VectorResources.SetTopLeft(_clockLbl.rectTransform, 70f, 4f, 182f, 20f);
-                VectorResources.SetTopLeft(_pauseBg.rectTransform, 258f, 5f, 20f, 18f);
+                case WidgetLayoutVariant.HorizontalSlim:
+                    Frame.SetCoreSize(462f, 28f);
+                    Frame.ConfigureWing(WingDockAxis.Vertical, ww, 58f, alignBottom: false, verticalAlignRight: true);
+                    break;
+                case WidgetLayoutVariant.Vertical:
+                    Frame.SetCoreSize(164f, 92f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, ww, 58f, alignBottom: false);
+                    break;
+                case WidgetLayoutVariant.VerticalSlim:
+                    Frame.SetCoreSize(104f, 158f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, ww, 58f, alignBottom: false);
+                    break;
+                default:
+                    Frame.SetCoreSize(284f, 58f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, ww, 0f, alignBottom: false);
+                    break;
+            }
+
+            _lastPipCount = -1; // force pip geometry rebuild on next tick
+            ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
+            if (_lastPipCount < 0 && TimeWarp.fetch != null)
+            {
+                bool isPhys = TimeWarp.WarpMode == TimeWarp.Modes.LOW;
+                float[] rates = isPhys ? TimeWarp.fetch.physicsWarpRates : TimeWarp.fetch.warpRates;
+                LayoutPips(rates != null ? Math.Min(MaxPips, rates.Length) : 1);
+            }
+        }
+
+        private void ApplySideLayout(bool flipped)
+        {
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                VectorResources.SetTopLeft(_metBg.rectTransform, 5f, 5f, 32f, 18f);
+                VectorResources.SetTopLeft(_clockLbl.rectTransform, 41f, 4f, 146f, 20f);
+                _clockLbl.fontSize = 10.2f * VectorResources.FontScale;
+                _clockLbl.alignment = TextAlignmentOptions.MidlineLeft;
+                VectorResources.SetTopLeft(_pauseBg.rectTransform, 190f, 5f, 19f, 18f);
+
+                _seamBg.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_seamBg.rectTransform, 213f, 5f, 1f, 18f);
+
+                VectorResources.SetTopLeft(_modeBg.rectTransform, 218f, 5f, 34f, 18f);
+                VectorResources.SetTopLeft(_killBg.rectTransform, 255f, 5f, 22f, 18f);
+                VectorResources.SetTopLeft(_rateLbl.rectTransform, 394f, 5f, 42f, 18f);
+                _rateLbl.fontSize = 8.2f * VectorResources.FontScale;
+                _rateLbl.alignment = TextAlignmentOptions.MidlineRight;
+                VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 439f, 5f, 18f, 18f);
+            }
+            else if (_variant == WidgetLayoutVariant.Vertical)
+            {
+                VectorResources.SetTopLeft(_clockLbl.rectTransform, 6f, 5f, 152f, 20f);
+                _clockLbl.fontSize = 10.5f * VectorResources.FontScale;
+                _clockLbl.alignment = TextAlignmentOptions.Center;
+
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 6f, 29f, 19f, 18f);
+                    VectorResources.SetTopLeft(_metBg.rectTransform, 28f, 29f, 34f, 18f);
+                    VectorResources.SetTopLeft(_pauseBg.rectTransform, 65f, 29f, 20f, 18f);
+                    VectorResources.SetTopLeft(_modeBg.rectTransform, 88f, 29f, 38f, 18f);
+                    VectorResources.SetTopLeft(_killBg.rectTransform, 129f, 29f, 29f, 18f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_metBg.rectTransform, 6f, 29f, 34f, 18f);
+                    VectorResources.SetTopLeft(_pauseBg.rectTransform, 43f, 29f, 20f, 18f);
+                    VectorResources.SetTopLeft(_modeBg.rectTransform, 66f, 29f, 38f, 18f);
+                    VectorResources.SetTopLeft(_killBg.rectTransform, 107f, 29f, 29f, 18f);
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 139f, 29f, 19f, 18f);
+                }
+
+                _seamBg.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_seamBg.rectTransform, 0f, 52f, 164f, 1f);
+
+                VectorResources.SetTopLeft(_rateLbl.rectTransform, 6f, 73f, 152f, 15f);
+                _rateLbl.fontSize = 9.0f * VectorResources.FontScale;
+                _rateLbl.alignment = TextAlignmentOptions.Center;
+            }
+            else if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 5f, 4f, 19f, 16f);
+                    VectorResources.SetTopLeft(_metBg.rectTransform, 27f, 4f, 32f, 16f);
+                    VectorResources.SetTopLeft(_pauseBg.rectTransform, 79f, 4f, 20f, 16f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_metBg.rectTransform, 5f, 4f, 32f, 16f);
+                    VectorResources.SetTopLeft(_pauseBg.rectTransform, 40f, 4f, 20f, 16f);
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 80f, 4f, 19f, 16f);
+                }
+
+                VectorResources.SetTopLeft(_clockLbl.rectTransform, 5f, 23f, 94f, 13f);
+                _clockLbl.fontSize = 8.4f * VectorResources.FontScale;
+                _clockLbl.alignment = TextAlignmentOptions.Center;
+                VectorResources.SetTopLeft(_clockLine2.rectTransform, 5f, 36f, 94f, 16f);
+
+                _seamBg.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_seamBg.rectTransform, 0f, 55f, 104f, 1f);
+
+                VectorResources.SetTopLeft(_modeBg.rectTransform, 5f, 60f, 48f, 18f);
+                VectorResources.SetTopLeft(_killBg.rectTransform, 5f, 82f, 48f, 20f);
+                VectorResources.SetTopLeft(_rateLbl.rectTransform, 5f, 108f, 48f, 18f);
+                _rateLbl.fontSize = 8.8f * VectorResources.FontScale;
+                _rateLbl.alignment = TextAlignmentOptions.Center;
             }
             else
             {
-                VectorResources.SetTopLeft(_metBg.rectTransform, 6f, 5f, 36f, 18f);
-                VectorResources.SetTopLeft(_clockLbl.rectTransform, 48f, 4f, 182f, 20f);
-                VectorResources.SetTopLeft(_pauseBg.rectTransform, 236f, 5f, 20f, 18f);
-                VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 259f, 5f, 19f, 18f);
+                _clockLbl.fontSize = 11.5f * VectorResources.FontScale;
+                _clockLbl.alignment = TextAlignmentOptions.MidlineLeft;
+                _seamBg.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_seamBg.rectTransform, 0f, 28f, 284f, 1f);
+                VectorResources.SetTopLeft(_modeBg.rectTransform, 6f, 34f, 38f, 18f);
+                VectorResources.SetTopLeft(_killBg.rectTransform, 47f, 34f, 24f, 18f);
+                VectorResources.SetTopLeft(_rateLbl.rectTransform, 224f, 34f, 54f, 18f);
+                _rateLbl.fontSize = 9f * VectorResources.FontScale;
+                _rateLbl.alignment = TextAlignmentOptions.MidlineRight;
+
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 6f, 5f, 19f, 18f);
+                    VectorResources.SetTopLeft(_metBg.rectTransform, 28f, 5f, 36f, 18f);
+                    VectorResources.SetTopLeft(_clockLbl.rectTransform, 70f, 4f, 182f, 20f);
+                    VectorResources.SetTopLeft(_pauseBg.rectTransform, 258f, 5f, 20f, 18f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_metBg.rectTransform, 6f, 5f, 36f, 18f);
+                    VectorResources.SetTopLeft(_clockLbl.rectTransform, 48f, 4f, 182f, 20f);
+                    VectorResources.SetTopLeft(_pauseBg.rectTransform, 236f, 5f, 20f, 18f);
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 259f, 5f, 19f, 18f);
+                }
             }
             UpdateWingToggleVisual();
+        }
+
+        private void LayoutPips(int count)
+        {
+            _lastPipCount = count;
+            if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                // Vertical warp ladder (bottom-to-top, supports BetterTimeWarp)
+                float totalH = 91f;
+                float gap = 2f;
+                float pipH = Mathf.Max(5f, (totalH - gap * (count - 1)) / Math.Max(1, count));
+                for (int i = 0; i < MaxPips; i++)
+                {
+                    bool vis = i < count;
+                    _pipObjs[i].SetActive(vis);
+                    if (vis)
+                    {
+                        float y = 60f + (count - 1 - i) * (pipH + gap);
+                        VectorResources.SetTopLeft(_pipBgs[i].rectTransform, 58f, y, 40f, pipH);
+                    }
+                }
+                return;
+            }
+
+            float startX, yPos, totalW, pipH2;
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                startX = 281f; yPos = 8f; totalW = 110f; pipH2 = 12f;
+            }
+            else if (_variant == WidgetLayoutVariant.Vertical)
+            {
+                startX = 6f; yPos = 57f; totalW = 152f; pipH2 = 13f;
+            }
+            else
+            {
+                startX = 75f; yPos = 37f; totalW = 148f; pipH2 = 12f;
+            }
+
+            float gapH = 2f;
+            float pipW = Mathf.Max(5f, (totalW - gapH * (count - 1)) / Math.Max(1, count));
+            for (int i = 0; i < MaxPips; i++)
+            {
+                bool vis = i < count;
+                _pipObjs[i].SetActive(vis);
+                if (vis)
+                    VectorResources.SetTopLeft(_pipBgs[i].rectTransform, startX + i * (pipW + gapH), yPos, pipW, pipH2);
+            }
         }
 
         private void UpdateWingToggleVisual()
         {
             bool open = Frame.IsWingOpen;
-            bool left = Frame.IsWingFlippedLeft;
-            _wingBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            if (Frame.WingAxis == WingDockAxis.Vertical)
+            {
+                bool up = Frame.IsWingFlippedUp;
+                _wingBtnLbl.text = up ? (open ? "v" : "^") : (open ? "^" : "v");
+            }
+            else
+            {
+                bool left = Frame.IsWingFlippedLeft;
+                _wingBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            }
             VectorResources.SetButtonStyle(_wingBtnBg, _wingBtnLbl,
                 open ? VectorResources.AccentFill : VectorResources.Surface1,
                 open ? VectorResources.Accent : VectorResources.Line,
@@ -266,8 +455,18 @@ namespace VectorHUD.Widgets
 
             bool useUt = isTrackingStation || _showUt || v == null;
             double clockSec = useUt ? Planetarium.GetUniversalTime() : v.missionTime;
-            _fmt.FormatClockHMS(clockSec, !useUt);
-            _fmt.Commit(_clockLbl);
+            if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                _fmt.FormatClockDays(clockSec, !useUt);
+                _fmt.Commit(_clockLbl);
+                _fmt.FormatClockTimeOnly(clockSec);
+                _fmt.Commit(_clockLine2);
+            }
+            else
+            {
+                _fmt.FormatClockHMS(clockSec, !useUt);
+                _fmt.Commit(_clockLbl);
+            }
             _metLbl.text = useUt ? "UT" : "MET";
 
             if (isTrackingStation && _onOpenPlanner != null)
@@ -305,19 +504,7 @@ namespace VectorHUD.Widgets
             int count = rates != null ? Math.Min(MaxPips, rates.Length) : 1;
 
             if (count != _lastPipCount)
-            {
-                _lastPipCount = count;
-                float totalW = 148f;
-                float gap = 2f;
-                float pipW = Mathf.Max(6f, (totalW - gap * (count - 1)) / Math.Max(1, count));
-                for (int i = 0; i < MaxPips; i++)
-                {
-                    bool vis = i < count;
-                    _pipObjs[i].SetActive(vis);
-                    if (vis)
-                        VectorResources.SetTopLeft(_pipBgs[i].rectTransform, 75f + i * (pipW + gap), 37f, pipW, 12f);
-                }
-            }
+                LayoutPips(count);
 
             Color activeCol = isPhys ? VectorResources.Amber : VectorResources.Ok;
             for (int i = 0; i < count; i++)

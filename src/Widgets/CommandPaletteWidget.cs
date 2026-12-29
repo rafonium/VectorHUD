@@ -46,6 +46,7 @@ namespace VectorHUD.Widgets
 
         private string _activeCat = "all";
         private string _rebindingCmdId;
+        private WidgetLayoutVariant _pinnedVariant = WidgetLayoutVariant.Default;
 
         public CommandPaletteWidget(Transform canvasRoot, VectorHudSettings cfg, MechJebBridge mj)
         {
@@ -231,17 +232,102 @@ namespace VectorHUD.Widgets
             RebuildPinnedStrip();
         }
 
+        public void SetPinnedVariant(WidgetLayoutVariant variant)
+        {
+            _pinnedVariant = VectorHudSettings.SanitizeVariant("pinned", variant);
+            RebuildPinnedStrip();
+        }
+
         public void RebuildPinnedStrip()
         {
             ClearChildren(PinnedStripFrame.ContentRect);
-            float x = 4f;
-            int count = 0;
-
+            var pinned = new List<PaletteCommand>();
             for (int i = 0; i < _commands.Count; i++)
             {
                 PaletteCommand cmd = _commands[i];
-                if (!_cfg.Shortcuts.TryGetValue(cmd.Id, out ShortcutBinding b) || !b.Pinned) continue;
+                if (_cfg.Shortcuts.TryGetValue(cmd.Id, out ShortcutBinding b) && b.Pinned)
+                    pinned.Add(cmd);
+            }
 
+            if (_pinnedVariant == WidgetLayoutVariant.VerticalSlim)
+            {
+                // Single narrow vertical column (78px wide)
+                const float w = 78f;
+                const float chipW = 70f;
+                if (pinned.Count == 0)
+                {
+                    VectorResources.CreateButton("OpenPalChip", PinnedStripFrame.ContentRect, "CMD", 8f, TogglePalette, out var oBg, out _);
+                    VectorResources.SetTopLeft(oBg.rectTransform, 4f, 4f, chipW, 20f);
+                    PinnedStripFrame.SetCoreSize(w, 28f);
+                    return;
+                }
+
+                for (int i = 0; i < pinned.Count; i++)
+                {
+                    PaletteCommand cmd = pinned[i];
+                    string shortLbl = ShortChipLabel(cmd.Label);
+                    VectorResources.CreateButton("Chip_" + cmd.Id, PinnedStripFrame.ContentRect, shortLbl, 7.8f, () =>
+                    {
+                        cmd.Execute?.Invoke();
+                        RebuildPinnedStrip();
+                    }, out var cBg, out var cLbl);
+
+                    bool active = cmd.IsActive != null && cmd.IsActive();
+                    VectorResources.SetButtonStyle(cBg, cLbl,
+                        active ? VectorResources.AccentFill : VectorResources.Surface1,
+                        active ? VectorResources.Accent : VectorResources.Line,
+                        active ? VectorResources.Accent : VectorResources.Fg2);
+                    VectorResources.SetTopLeft(cBg.rectTransform, 4f, 4f + i * 23f, chipW, 20f);
+                }
+
+                PinnedStripFrame.SetCoreSize(w, Mathf.Max(28f, 4f + pinned.Count * 23f + 1f));
+                return;
+            }
+
+            if (_pinnedVariant == WidgetLayoutVariant.Vertical)
+            {
+                // Compact 2-column vertical grid (148px wide)
+                const float w = 148f;
+                const float chipW = 68f;
+                if (pinned.Count == 0)
+                {
+                    VectorResources.CreateButton("OpenPalChip", PinnedStripFrame.ContentRect, "CMD", 8f, TogglePalette, out var oBg, out _);
+                    VectorResources.SetTopLeft(oBg.rectTransform, 4f, 4f, 140f, 20f);
+                    PinnedStripFrame.SetCoreSize(w, 28f);
+                    return;
+                }
+
+                for (int i = 0; i < pinned.Count; i++)
+                {
+                    PaletteCommand cmd = pinned[i];
+                    string shortLbl = ShortChipLabel(cmd.Label);
+                    int col = i % 2;
+                    int row = i / 2;
+
+                    VectorResources.CreateButton("Chip_" + cmd.Id, PinnedStripFrame.ContentRect, shortLbl, 7.8f, () =>
+                    {
+                        cmd.Execute?.Invoke();
+                        RebuildPinnedStrip();
+                    }, out var cBg, out var cLbl);
+
+                    bool active = cmd.IsActive != null && cmd.IsActive();
+                    VectorResources.SetButtonStyle(cBg, cLbl,
+                        active ? VectorResources.AccentFill : VectorResources.Surface1,
+                        active ? VectorResources.Accent : VectorResources.Line,
+                        active ? VectorResources.Accent : VectorResources.Fg2);
+                    VectorResources.SetTopLeft(cBg.rectTransform, 4f + col * 72f, 4f + row * 23f, chipW, 20f);
+                }
+
+                int rows = (pinned.Count + 1) / 2;
+                PinnedStripFrame.SetCoreSize(w, Mathf.Max(28f, 4f + rows * 23f + 1f));
+                return;
+            }
+
+            // Default: single horizontal slim strip
+            float x = 4f;
+            for (int i = 0; i < pinned.Count; i++)
+            {
+                PaletteCommand cmd = pinned[i];
                 string shortLbl = ShortChipLabel(cmd.Label);
                 float w = Mathf.Clamp(shortLbl.Length * 6.5f + 14f, 42f, 84f);
 
@@ -258,12 +344,11 @@ namespace VectorHUD.Widgets
                     active ? VectorResources.Accent : VectorResources.Fg2);
                 VectorResources.SetTopLeft(cBg.rectTransform, x, 3f, w, 20f);
                 x += w + 4f;
-                count++;
             }
 
-            if (count == 0)
+            if (pinned.Count == 0)
             {
-                VectorResources.CreateButton("OpenPalChip", PinnedStripFrame.ContentRect, "CMD", 8f, TogglePalette, out var oBg, out var oLbl);
+                VectorResources.CreateButton("OpenPalChip", PinnedStripFrame.ContentRect, "CMD", 8f, TogglePalette, out var oBg, out _);
                 VectorResources.SetTopLeft(oBg.rectTransform, 4f, 3f, 44f, 20f);
                 x = 52f;
             }
@@ -389,6 +474,8 @@ namespace VectorHUD.Widgets
         {
             if (string.IsNullOrEmpty(name)) return "CMD";
             string u = name.ToUpperInvariant();
+            if (u.Contains("BURST")) return "BURST";
+            if (u.Contains("CONIC")) return "CONIC";
             if (u.Contains("REENTRY") || u.Contains("TRAJECT")) return "REENTRY";
             if (u.Contains("ASCENT")) return "ASCENT";
             if (u.Contains("LANDING")) return "LAND";

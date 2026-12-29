@@ -26,16 +26,20 @@ namespace VectorHUD.Widgets
         private readonly TrajectoriesBridge _trj;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(48);
 
-        private VectorRectGraphic _aslBg, _aglBg, _extBtnBg, _vsiBar;
+        private VectorRectGraphic _aslBg, _aglBg, _cfgBg, _extBtnBg, _vsiBar, _vsiZero, _mainSeam;
         private TextMeshProUGUI _aslLbl, _aglLbl, _extBtnLbl, _phaseTag, _altNum, _altUnit, _bodyLbl, _vsiVal;
-        private RectTransform _coreInnerRt;
+        private RectTransform _coreInnerRt, _flightTopRt, _trackTopRt;
         private GameObject _flightTopGroup, _trackTopGroup;
         private TextMeshProUGUI _trkName, _trkState;
 
         private readonly TextMeshProUGUI[] _pKeys = new TextMeshProUGUI[10];
         private readonly TextMeshProUGUI[] _pVals = new TextMeshProUGUI[10];
+        private readonly VectorRectGraphic[] _pDivs = new VectorRectGraphic[10];
+        private readonly VectorRectGraphic[] _hColDivs = new VectorRectGraphic[4];
         private readonly TextMeshProUGUI[] _eKeys = new TextMeshProUGUI[5];
         private readonly TextMeshProUGUI[] _eVals = new TextMeshProUGUI[5];
+
+        private WidgetLayoutVariant _variant = WidgetLayoutVariant.Default;
 
         // Context Auto-Hide Reentry Mini-Bar (anchored cleanly under core -> 0px shift, hidden in stable orbit!)
         private VectorRectGraphic _reentryBarBg, _reentryDot, _reentryGuidBg, _reentryTrjBg;
@@ -86,13 +90,14 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 332f, 94f);
             Transform inner = innerGo.transform;
 
-            // Vertical seam at x = 134
-            var seam = VectorResources.CreatePanel("Seam", inner, VectorResources.Line, Color.clear, 0f);
-            VectorResources.SetTopLeft(seam.rectTransform, 134f, 0f, 1f, 94f);
+            // Main seam between Altimeter block and 10 Telemetry Slots
+            _mainSeam = VectorResources.CreatePanel("Seam", inner, VectorResources.Line, Color.clear, 0f);
+            VectorResources.SetTopLeft(_mainSeam.rectTransform, 134f, 0f, 1f, 94f);
 
             // SECTION 1: Flight Top Row (ASL | AGL + Config Button + Phase Tag)
             _flightTopGroup = VectorResources.CreateUIObject("FlightTop", inner);
-            VectorResources.SetTopLeft(_flightTopGroup.GetComponent<RectTransform>(), 6f, 6f, 122f, 18f);
+            _flightTopRt = _flightTopGroup.GetComponent<RectTransform>();
+            VectorResources.SetTopLeft(_flightTopRt, 6f, 6f, 122f, 18f);
 
             VectorResources.CreateButton("AslBtn", _flightTopGroup.transform, "ASL", 7.5f, () => SetAltRef(false), out _aslBg, out _aslLbl);
             VectorResources.SetTopLeft(_aslBg.rectTransform, 0f, 0f, 27f, 17f);
@@ -100,19 +105,20 @@ namespace VectorHUD.Widgets
             VectorResources.CreateButton("AglBtn", _flightTopGroup.transform, "AGL", 7.5f, () => SetAltRef(true), out _aglBg, out _aglLbl);
             VectorResources.SetTopLeft(_aglBg.rectTransform, 28f, 0f, 27f, 17f);
 
-            VectorResources.CreateButton("CfgBtn", _flightTopGroup.transform, "", 10f, ToggleCustomizer, out var cfgBg, out var cfgLbl);
-            VectorResources.SetButtonStyle(cfgBg, cfgLbl, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
-            cfgBg.Glyph = VectorGlyphType.Sliders;
-            cfgBg.GlyphColor = VectorResources.Fg2;
-            cfgBg.SetVerticesDirty();
-            VectorResources.SetTopLeft(cfgBg.rectTransform, 58f, 0f, 19f, 17f);
+            VectorResources.CreateButton("CfgBtn", _flightTopGroup.transform, "", 10f, ToggleCustomizer, out _cfgBg, out var cfgLbl);
+            VectorResources.SetButtonStyle(_cfgBg, cfgLbl, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
+            _cfgBg.Glyph = VectorGlyphType.Sliders;
+            _cfgBg.GlyphColor = VectorResources.Fg2;
+            _cfgBg.SetVerticesDirty();
+            VectorResources.SetTopLeft(_cfgBg.rectTransform, 58f, 0f, 19f, 17f);
 
             _phaseTag = VectorResources.CreateText("PhaseTag", _flightTopGroup.transform, "LEO", 8f, VectorResources.Accent, TextAlignmentOptions.Right, FontStyles.Bold);
             VectorResources.SetTopLeft(_phaseTag.rectTransform, 80f, 0f, 42f, 17f);
 
             // Tracking Station Top Row
             _trackTopGroup = VectorResources.CreateUIObject("TrackTop", inner);
-            VectorResources.SetTopLeft(_trackTopGroup.GetComponent<RectTransform>(), 6f, 6f, 122f, 18f);
+            _trackTopRt = _trackTopGroup.GetComponent<RectTransform>();
+            VectorResources.SetTopLeft(_trackTopRt, 6f, 6f, 122f, 18f);
             _trkName = VectorResources.CreateText("TrkName", _trackTopGroup.transform, "VESSEL", 8.5f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold, true);
             VectorResources.SetTopLeft(_trkName.rectTransform, 0f, 0f, 76f, 18f);
             _trkState = VectorResources.CreateText("TrkState", _trackTopGroup.transform, "ORBIT", 7.5f, VectorResources.Ok, TextAlignmentOptions.Right, FontStyles.Bold);
@@ -132,16 +138,16 @@ namespace VectorHUD.Widgets
             _vsiBar.ProgressEnd = 0.5f;
             VectorResources.SetTopLeft(_vsiBar.rectTransform, 7f, 62f, 120f, 3f);
 
-            var vsiZero = VectorResources.CreatePanel("VsiZero", _vsiBar.transform, new Color(1f, 1f, 1f, 0.40f), Color.clear, 0f);
-            VectorResources.SetTopLeft(vsiZero.rectTransform, 60f, -1f, 1f, 5f);
+            _vsiZero = VectorResources.CreatePanel("VsiZero", _vsiBar.transform, new Color(1f, 1f, 1f, 0.40f), Color.clear, 0f);
+            VectorResources.SetTopLeft(_vsiZero.rectTransform, 60f, -1f, 1f, 5f);
 
-            _bodyLbl = VectorResources.CreateText("BodyLbl", inner, "EARTH", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left);
+            _bodyLbl = VectorResources.CreateText("BodyLbl", inner, "EARTH", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Normal, true);
             VectorResources.SetTopLeft(_bodyLbl.rectTransform, 7f, 72f, 52f, 14f);
 
             _vsiVal = VectorResources.CreateText("VsiVal", inner, "+0.0 m/s", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Right, FontStyles.Bold);
             VectorResources.SetTopLeft(_vsiVal.rectTransform, 58f, 72f, 69f, 14f);
 
-            // SECTION 2: 2x5 Dense Customizable Telemetry Slots (10 slots) + Expand Button '›'
+            // SECTION 2: 10 Dense Customizable Telemetry Slots (reflowed by SetVariant) + Expand Button
             for (int i = 0; i < 10; i++)
             {
                 int row = i / 2;
@@ -155,11 +161,16 @@ namespace VectorHUD.Widgets
                 _pVals[i] = VectorResources.CreateText("PV_" + i, inner, "--", 8.2f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
                 VectorResources.SetTopLeft(_pVals[i].rectTransform, x + 30f, y, 60f, 15.5f);
 
-                if (row < 4)
-                {
-                    var div = VectorResources.CreatePanel("PD_" + i, inner, VectorResources.LineSoft, Color.clear, 0f);
-                    VectorResources.SetTopLeft(div.rectTransform, x, y + 15.5f, 90f, 1f);
-                }
+                _pDivs[i] = VectorResources.CreatePanel("PD_" + i, inner, VectorResources.LineSoft, Color.clear, 0f);
+                VectorResources.SetTopLeft(_pDivs[i].rectTransform, x, y + 15.5f, 90f, 1f);
+                _pDivs[i].gameObject.SetActive(row < 4);
+            }
+
+            // Subtle column dividers used only in HorizontalSlim 5x2 telemetry ribbon
+            for (int c = 0; c < 4; c++)
+            {
+                _hColDivs[c] = VectorResources.CreatePanel("HColDiv_" + c, inner, VectorResources.LineSoft, Color.clear, 0f);
+                _hColDivs[c].gameObject.SetActive(false);
             }
 
             VectorResources.CreateButton("ExtToggle", root, "›", 10f, ToggleExtendedWing, out _extBtnBg, out _extBtnLbl);
@@ -312,24 +323,392 @@ namespace VectorHUD.Widgets
             if (_cfgPopup.IsOpen) RebuildCustomizerLists();
         }
 
+        public void SetVariant(WidgetLayoutVariant variant)
+        {
+            variant = VectorHudSettings.SanitizeVariant("altimetry", variant);
+            _variant = variant;
+
+            for (int c = 0; c < _hColDivs.Length; c++)
+                _hColDivs[c].gameObject.SetActive(false);
+
+            switch (_variant)
+            {
+                case WidgetLayoutVariant.HorizontalSlim:
+                    Frame.SetCoreSize(640f, 48f);
+                    Frame.ConfigureWing(WingDockAxis.Vertical, 164f, 94f, alignBottom: false, verticalAlignRight: true);
+                    LayoutHorizontalSlim();
+                    break;
+
+                case WidgetLayoutVariant.Vertical:
+                    Frame.SetCoreSize(196f, 192f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, 164f, 94f, alignBottom: false);
+                    LayoutVertical();
+                    break;
+
+                case WidgetLayoutVariant.VerticalSlim:
+                    Frame.SetCoreSize(128f, 268f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, 164f, 94f, alignBottom: false);
+                    LayoutVerticalSlim();
+                    break;
+
+                default:
+                    Frame.SetCoreSize(352f, 94f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, 164f, 0f, alignBottom: false);
+                    LayoutDefault();
+                    break;
+            }
+
+            ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
+            LayoutReentryMiniBar();
+        }
+
+        private void LayoutDefault()
+        {
+            VectorResources.SetTopLeft(_mainSeam.rectTransform, 134f, 0f, 1f, 94f);
+
+            VectorResources.SetTopLeft(_flightTopRt, 6f, 6f, 122f, 18f);
+            VectorResources.SetTopLeft(_aslBg.rectTransform, 0f, 0f, 27f, 17f);
+            VectorResources.SetTopLeft(_aglBg.rectTransform, 28f, 0f, 27f, 17f);
+            VectorResources.SetTopLeft(_cfgBg.rectTransform, 58f, 0f, 19f, 17f);
+            VectorResources.SetTopLeft(_phaseTag.rectTransform, 80f, 0f, 42f, 17f);
+            _phaseTag.alignment = TextAlignmentOptions.Right;
+            _phaseTag.fontSize = 8f * VectorResources.FontScale;
+
+            VectorResources.SetTopLeft(_trackTopRt, 6f, 6f, 122f, 18f);
+            VectorResources.SetTopLeft(_trkName.rectTransform, 0f, 0f, 76f, 18f);
+            VectorResources.SetTopLeft(_trkState.rectTransform, 78f, 0f, 44f, 18f);
+            _trkState.alignment = TextAlignmentOptions.Right;
+
+            VectorResources.SetTopLeft(_altNum.rectTransform, 7f, 25f, 96f, 30f);
+            _altNum.fontSize = 17.5f * VectorResources.FontScale;
+            _altNum.alignment = TextAlignmentOptions.Left;
+            VectorResources.SetTopLeft(_altUnit.rectTransform, 102f, 32f, 26f, 18f);
+            _altUnit.fontSize = 9f * VectorResources.FontScale;
+            _altUnit.alignment = TextAlignmentOptions.Right;
+
+            VectorResources.SetTopLeft(_vsiBar.rectTransform, 7f, 62f, 120f, 3f);
+            VectorResources.SetTopLeft(_vsiZero.rectTransform, 60f, -1f, 1f, 5f);
+
+            VectorResources.SetTopLeft(_bodyLbl.rectTransform, 7f, 72f, 52f, 14f);
+            _bodyLbl.fontSize = 8f * VectorResources.FontScale;
+            VectorResources.SetTopLeft(_vsiVal.rectTransform, 58f, 72f, 69f, 14f);
+            _vsiVal.fontSize = 8.5f * VectorResources.FontScale;
+
+            for (int i = 0; i < 10; i++)
+            {
+                int row = i / 2;
+                int col = i % 2;
+                float x = 141f + col * 96f;
+                float y = 6f + row * 16.5f;
+                VectorResources.SetTopLeft(_pKeys[i].rectTransform, x, y, 32f, 15.5f);
+                _pKeys[i].fontSize = 7.4f * VectorResources.FontScale;
+                VectorResources.SetTopLeft(_pVals[i].rectTransform, x + 30f, y, 60f, 15.5f);
+                _pVals[i].fontSize = 8.2f * VectorResources.FontScale;
+                _pDivs[i].gameObject.SetActive(row < 4);
+                if (row < 4) VectorResources.SetTopLeft(_pDivs[i].rectTransform, x, y + 15.5f, 90f, 1f);
+            }
+        }
+
+        private void LayoutHorizontalSlim()
+        {
+            VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 620f, 48f);
+            VectorResources.SetTopLeft(_mainSeam.rectTransform, 189f, 0f, 1f, 48f);
+
+            // Top row left controls + phase tag moved neatly to row 2 left
+            VectorResources.SetTopLeft(_flightTopRt, 5f, 4f, 180f, 36f);
+            VectorResources.SetTopLeft(_aslBg.rectTransform, 0f, 0f, 24f, 16f);
+            VectorResources.SetTopLeft(_aglBg.rectTransform, 25f, 0f, 24f, 16f);
+            VectorResources.SetTopLeft(_cfgBg.rectTransform, 51f, 0f, 17f, 16f);
+            VectorResources.SetTopLeft(_phaseTag.rectTransform, 0f, 20f, 35f, 14f);
+            _phaseTag.alignment = TextAlignmentOptions.Left;
+            _phaseTag.fontSize = 7.2f * VectorResources.FontScale;
+
+            VectorResources.SetTopLeft(_trackTopRt, 5f, 4f, 180f, 36f);
+            VectorResources.SetTopLeft(_trkName.rectTransform, 0f, 0f, 68f, 16f);
+            VectorResources.SetTopLeft(_trkState.rectTransform, 0f, 20f, 38f, 14f);
+            _trkState.alignment = TextAlignmentOptions.Left;
+
+            // Compact inline altitude hero on Row 1 right
+            VectorResources.SetTopLeft(_altNum.rectTransform, 75f, 2f, 87f, 20f);
+            _altNum.fontSize = 12.5f * VectorResources.FontScale;
+            _altNum.alignment = TextAlignmentOptions.Right;
+            VectorResources.SetTopLeft(_altUnit.rectTransform, 164f, 5f, 21f, 16f);
+            _altUnit.fontSize = 7.8f * VectorResources.FontScale;
+            _altUnit.alignment = TextAlignmentOptions.Left;
+
+            // Row 2: Body + VSI value, thin VSI bar along bottom
+            VectorResources.SetTopLeft(_bodyLbl.rectTransform, 43f, 24f, 54f, 14f);
+            _bodyLbl.fontSize = 7.4f * VectorResources.FontScale;
+            VectorResources.SetTopLeft(_vsiVal.rectTransform, 98f, 24f, 86f, 14f);
+            _vsiVal.fontSize = 7.8f * VectorResources.FontScale;
+
+            VectorResources.SetTopLeft(_vsiBar.rectTransform, 5f, 41f, 179f, 3f);
+            VectorResources.SetTopLeft(_vsiZero.rectTransform, 89.5f, -1f, 1f, 5f);
+
+            // 5 columns x 2 rows = 10 telemetry slots across x = 194..616
+            for (int i = 0; i < 10; i++)
+            {
+                int col = i % 5;
+                int row = i / 5;
+                float x = 194f + col * 85f;
+                float y = 5f + row * 20f;
+                VectorResources.SetTopLeft(_pKeys[i].rectTransform, x, y, 28f, 16f);
+                _pKeys[i].fontSize = 7.0f * VectorResources.FontScale;
+                VectorResources.SetTopLeft(_pVals[i].rectTransform, x + 27f, y, 54f, 16f);
+                _pVals[i].fontSize = 7.6f * VectorResources.FontScale;
+                _pDivs[i].gameObject.SetActive(row == 0);
+                if (row == 0) VectorResources.SetTopLeft(_pDivs[i].rectTransform, x, 23f, 81f, 1f);
+            }
+
+            for (int c = 0; c < 4; c++)
+            {
+                _hColDivs[c].gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_hColDivs[c].rectTransform, 192f + (c + 1) * 85f, 5f, 1f, 38f);
+            }
+
+            VectorResources.SetTopLeft(_extBtnBg.rectTransform, 622f, 5f, 14f, 38f);
+        }
+
+        private void LayoutVertical()
+        {
+            VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 196f, 192f);
+            VectorResources.SetTopLeft(_mainSeam.rectTransform, 0f, 82f, 196f, 1f);
+
+            VectorResources.SetTopLeft(_altNum.rectTransform, 7f, 24f, 152f, 28f);
+            _altNum.fontSize = 17.5f * VectorResources.FontScale;
+            _altNum.alignment = TextAlignmentOptions.Left;
+            VectorResources.SetTopLeft(_altUnit.rectTransform, 160f, 30f, 29f, 18f);
+            _altUnit.fontSize = 9f * VectorResources.FontScale;
+            _altUnit.alignment = TextAlignmentOptions.Right;
+
+            VectorResources.SetTopLeft(_vsiBar.rectTransform, 7f, 56f, 182f, 3f);
+            VectorResources.SetTopLeft(_vsiZero.rectTransform, 91f, -1f, 1f, 5f);
+
+            VectorResources.SetTopLeft(_bodyLbl.rectTransform, 7f, 64f, 78f, 14f);
+            _bodyLbl.fontSize = 8f * VectorResources.FontScale;
+            VectorResources.SetTopLeft(_vsiVal.rectTransform, 88f, 64f, 101f, 14f);
+            _vsiVal.fontSize = 8.5f * VectorResources.FontScale;
+
+            for (int i = 0; i < 10; i++)
+            {
+                int row = i / 2;
+                int col = i % 2;
+                float x = 6f + col * 95f;
+                float y = 87f + row * 20f;
+                VectorResources.SetTopLeft(_pKeys[i].rectTransform, x, y, 30f, 16f);
+                _pKeys[i].fontSize = 7.4f * VectorResources.FontScale;
+                VectorResources.SetTopLeft(_pVals[i].rectTransform, x + 29f, y, 60f, 16f);
+                _pVals[i].fontSize = 8.2f * VectorResources.FontScale;
+                _pDivs[i].gameObject.SetActive(row < 4);
+                if (row < 4) VectorResources.SetTopLeft(_pDivs[i].rectTransform, x, y + 18f, 89f, 1f);
+            }
+        }
+
+        private void LayoutVerticalSlim()
+        {
+            VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 128f, 268f);
+            VectorResources.SetTopLeft(_mainSeam.rectTransform, 0f, 80f, 128f, 1f);
+
+            VectorResources.SetTopLeft(_altNum.rectTransform, 6f, 24f, 92f, 26f);
+            _altNum.fontSize = 15.5f * VectorResources.FontScale;
+            _altNum.alignment = TextAlignmentOptions.Left;
+            VectorResources.SetTopLeft(_altUnit.rectTransform, 99f, 30f, 23f, 16f);
+            _altUnit.fontSize = 8.5f * VectorResources.FontScale;
+            _altUnit.alignment = TextAlignmentOptions.Right;
+
+            VectorResources.SetTopLeft(_vsiBar.rectTransform, 6f, 54f, 116f, 3f);
+            VectorResources.SetTopLeft(_vsiZero.rectTransform, 58f, -1f, 1f, 5f);
+
+            VectorResources.SetTopLeft(_bodyLbl.rectTransform, 6f, 62f, 48f, 14f);
+            _bodyLbl.fontSize = 7.4f * VectorResources.FontScale;
+            VectorResources.SetTopLeft(_vsiVal.rectTransform, 54f, 62f, 68f, 14f);
+            _vsiVal.fontSize = 7.8f * VectorResources.FontScale;
+
+            for (int i = 0; i < 10; i++)
+            {
+                float y = 85f + i * 18f;
+                VectorResources.SetTopLeft(_pKeys[i].rectTransform, 6f, y, 38f, 15.5f);
+                _pKeys[i].fontSize = 7.4f * VectorResources.FontScale;
+                VectorResources.SetTopLeft(_pVals[i].rectTransform, 44f, y, 78f, 15.5f);
+                _pVals[i].fontSize = 8.2f * VectorResources.FontScale;
+                _pDivs[i].gameObject.SetActive(i < 9);
+                if (i < 9) VectorResources.SetTopLeft(_pDivs[i].rectTransform, 6f, y + 16.5f, 116f, 1f);
+            }
+        }
+
+        private void LayoutReentryMiniBar()
+        {
+            if (_reentryBarBg == null) return;
+            RectTransform rt = _reentryBarBg.rectTransform;
+
+            if (_variant == WidgetLayoutVariant.Vertical)
+            {
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(1f, 0f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -2f);
+                rt.sizeDelta = new Vector2(0f, 36f);
+
+                VectorResources.SetTopLeft(_reentryDot.rectTransform, 6f, 6f, 6f, 6f);
+                VectorResources.SetTopLeft(_reentryImpLbl.rectTransform, 16f, 2f, 76f, 15f);
+                VectorResources.SetTopLeft(_reentryPeakLbl.rectTransform, 94f, 2f, 52f, 15f);
+                VectorResources.SetTopLeft(_reentryTrjBg.rectTransform, 154f, 2f, 36f, 14f);
+
+                VectorResources.SetTopLeft(_reentryErrLbl.rectTransform, 6f, 18f, 138f, 15f);
+                VectorResources.SetTopLeft(_reentryGuidBg.rectTransform, 148f, 19f, 42f, 14f);
+            }
+            else if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(1f, 0f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -2f);
+                rt.sizeDelta = new Vector2(0f, 52f);
+
+                VectorResources.SetTopLeft(_reentryDot.rectTransform, 5f, 6f, 6f, 6f);
+                VectorResources.SetTopLeft(_reentryImpLbl.rectTransform, 14f, 2f, 66f, 15f);
+                VectorResources.SetTopLeft(_reentryPeakLbl.rectTransform, 80f, 2f, 43f, 15f);
+                VectorResources.SetTopLeft(_reentryErrLbl.rectTransform, 5f, 18f, 118f, 15f);
+                VectorResources.SetTopLeft(_reentryGuidBg.rectTransform, 5f, 34f, 56f, 14f);
+                VectorResources.SetTopLeft(_reentryTrjBg.rectTransform, 66f, 34f, 56f, 14f);
+            }
+            else if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                bool avoidRightWing = Frame.IsWingOpen && !Frame.IsWingFlippedUp;
+                float barW = avoidRightWing ? 470f : 640f;
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(0f, 0f);
+                rt.pivot = new Vector2(0f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -2f);
+                rt.sizeDelta = new Vector2(barW, 20f);
+
+                VectorResources.SetTopLeft(_reentryDot.rectTransform, 6f, 7f, 6f, 6f);
+                VectorResources.SetTopLeft(_reentryImpLbl.rectTransform, 16f, 2f, 80f, 16f);
+                VectorResources.SetTopLeft(_reentryPeakLbl.rectTransform, 100f, 2f, 54f, 16f);
+                VectorResources.SetTopLeft(_reentryErrLbl.rectTransform, 158f, 2f, barW - 252f, 16f);
+                VectorResources.SetTopLeft(_reentryGuidBg.rectTransform, barW - 88f, 3f, 42f, 14f);
+                VectorResources.SetTopLeft(_reentryTrjBg.rectTransform, barW - 42f, 3f, 36f, 14f);
+            }
+            else
+            {
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(1f, 0f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -2f);
+                rt.sizeDelta = new Vector2(0f, 20f);
+
+                VectorResources.SetTopLeft(_reentryDot.rectTransform, 6f, 7f, 6f, 6f);
+                VectorResources.SetTopLeft(_reentryImpLbl.rectTransform, 16f, 2f, 72f, 16f);
+                VectorResources.SetTopLeft(_reentryPeakLbl.rectTransform, 92f, 2f, 48f, 16f);
+                VectorResources.SetTopLeft(_reentryErrLbl.rectTransform, 144f, 2f, 114f, 16f);
+                VectorResources.SetTopLeft(_reentryGuidBg.rectTransform, 264f, 3f, 42f, 14f);
+                VectorResources.SetTopLeft(_reentryTrjBg.rectTransform, 310f, 3f, 36f, 14f);
+            }
+        }
+
         private void ToggleExtendedWing()
         {
             bool next = !Frame.IsWingOpen;
             Frame.SetWingOpen(next);
             UpdateExtToggleVisual();
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+                LayoutReentryMiniBar();
         }
 
-        private void ApplySideLayout(bool flippedLeft)
+        private void ApplySideLayout(bool flipped)
         {
-            if (flippedLeft)
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
             {
-                VectorResources.SetTopLeft(_extBtnBg.rectTransform, 5f, 6f, 14f, 82f);
-                VectorResources.SetTopLeft(_coreInnerRt, 20f, 0f, 332f, 94f);
+                VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 620f, 48f);
+                VectorResources.SetTopLeft(_extBtnBg.rectTransform, 622f, 5f, 14f, 38f);
+                LayoutReentryMiniBar();
+            }
+            else if (_variant == WidgetLayoutVariant.Vertical)
+            {
+                VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 196f, 192f);
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_extBtnBg.rectTransform, 5f, 5f, 16f, 17f);
+                    VectorResources.SetTopLeft(_flightTopRt, 24f, 5f, 166f, 18f);
+                    VectorResources.SetTopLeft(_aslBg.rectTransform, 0f, 0f, 28f, 17f);
+                    VectorResources.SetTopLeft(_aglBg.rectTransform, 29f, 0f, 28f, 17f);
+                    VectorResources.SetTopLeft(_cfgBg.rectTransform, 59f, 0f, 19f, 17f);
+                    VectorResources.SetTopLeft(_phaseTag.rectTransform, 82f, 0f, 84f, 17f);
+                    _phaseTag.alignment = TextAlignmentOptions.Right;
+                    _phaseTag.fontSize = 8f * VectorResources.FontScale;
+
+                    VectorResources.SetTopLeft(_trackTopRt, 24f, 5f, 166f, 18f);
+                    VectorResources.SetTopLeft(_trkName.rectTransform, 0f, 0f, 108f, 18f);
+                    VectorResources.SetTopLeft(_trkState.rectTransform, 110f, 0f, 56f, 18f);
+                    _trkState.alignment = TextAlignmentOptions.Right;
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_flightTopRt, 6f, 5f, 166f, 18f);
+                    VectorResources.SetTopLeft(_aslBg.rectTransform, 0f, 0f, 28f, 17f);
+                    VectorResources.SetTopLeft(_aglBg.rectTransform, 29f, 0f, 28f, 17f);
+                    VectorResources.SetTopLeft(_cfgBg.rectTransform, 59f, 0f, 19f, 17f);
+                    VectorResources.SetTopLeft(_phaseTag.rectTransform, 82f, 0f, 82f, 17f);
+                    _phaseTag.alignment = TextAlignmentOptions.Right;
+                    _phaseTag.fontSize = 8f * VectorResources.FontScale;
+
+                    VectorResources.SetTopLeft(_trackTopRt, 6f, 5f, 166f, 18f);
+                    VectorResources.SetTopLeft(_trkName.rectTransform, 0f, 0f, 108f, 18f);
+                    VectorResources.SetTopLeft(_trkState.rectTransform, 110f, 0f, 54f, 18f);
+                    _trkState.alignment = TextAlignmentOptions.Right;
+
+                    VectorResources.SetTopLeft(_extBtnBg.rectTransform, 175f, 5f, 16f, 17f);
+                }
+            }
+            else if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 128f, 268f);
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_extBtnBg.rectTransform, 4f, 5f, 15f, 16f);
+                    VectorResources.SetTopLeft(_flightTopRt, 21f, 5f, 102f, 17f);
+                    VectorResources.SetTopLeft(_aslBg.rectTransform, 0f, 0f, 24f, 16f);
+                    VectorResources.SetTopLeft(_aglBg.rectTransform, 25f, 0f, 24f, 16f);
+                    VectorResources.SetTopLeft(_cfgBg.rectTransform, 51f, 0f, 17f, 16f);
+                    VectorResources.SetTopLeft(_phaseTag.rectTransform, 69f, 0f, 33f, 16f);
+                    _phaseTag.alignment = TextAlignmentOptions.Right;
+                    _phaseTag.fontSize = 7.4f * VectorResources.FontScale;
+
+                    VectorResources.SetTopLeft(_trackTopRt, 21f, 5f, 102f, 17f);
+                    VectorResources.SetTopLeft(_trkName.rectTransform, 0f, 0f, 66f, 17f);
+                    VectorResources.SetTopLeft(_trkState.rectTransform, 68f, 0f, 34f, 17f);
+                    _trkState.alignment = TextAlignmentOptions.Right;
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_flightTopRt, 5f, 5f, 102f, 17f);
+                    VectorResources.SetTopLeft(_aslBg.rectTransform, 0f, 0f, 24f, 16f);
+                    VectorResources.SetTopLeft(_aglBg.rectTransform, 25f, 0f, 24f, 16f);
+                    VectorResources.SetTopLeft(_cfgBg.rectTransform, 51f, 0f, 17f, 16f);
+                    VectorResources.SetTopLeft(_phaseTag.rectTransform, 69f, 0f, 32f, 16f);
+                    _phaseTag.alignment = TextAlignmentOptions.Right;
+                    _phaseTag.fontSize = 7.4f * VectorResources.FontScale;
+
+                    VectorResources.SetTopLeft(_trackTopRt, 5f, 5f, 102f, 17f);
+                    VectorResources.SetTopLeft(_trkName.rectTransform, 0f, 0f, 66f, 17f);
+                    VectorResources.SetTopLeft(_trkState.rectTransform, 68f, 0f, 33f, 17f);
+                    _trkState.alignment = TextAlignmentOptions.Right;
+
+                    VectorResources.SetTopLeft(_extBtnBg.rectTransform, 109f, 5f, 15f, 16f);
+                }
             }
             else
             {
-                VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 332f, 94f);
-                VectorResources.SetTopLeft(_extBtnBg.rectTransform, 333f, 6f, 14f, 82f);
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_extBtnBg.rectTransform, 5f, 6f, 14f, 82f);
+                    VectorResources.SetTopLeft(_coreInnerRt, 20f, 0f, 332f, 94f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 332f, 94f);
+                    VectorResources.SetTopLeft(_extBtnBg.rectTransform, 333f, 6f, 14f, 82f);
+                }
             }
             UpdateExtToggleVisual();
         }
@@ -337,8 +716,16 @@ namespace VectorHUD.Widgets
         private void UpdateExtToggleVisual()
         {
             bool open = Frame.IsWingOpen;
-            bool left = Frame.IsWingFlippedLeft;
-            _extBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            if (Frame.WingAxis == WingDockAxis.Vertical)
+            {
+                bool up = Frame.IsWingFlippedUp;
+                _extBtnLbl.text = up ? (open ? "v" : "^") : (open ? "^" : "v");
+            }
+            else
+            {
+                bool left = Frame.IsWingFlippedLeft;
+                _extBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            }
             VectorResources.SetButtonStyle(_extBtnBg, _extBtnLbl,
                 open ? VectorResources.AccentFill : VectorResources.Surface1,
                 open ? VectorResources.Accent : VectorResources.Line,

@@ -31,9 +31,11 @@ namespace VectorHUD.Widgets
         private readonly bool _hasFmrs;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(32);
         private TextMeshProUGUI _counterLbl, _detailBtnLbl;
-        private VectorRectGraphic _detailBtnBg;
+        private VectorRectGraphic _detailBtnBg, _topSeam, _footSeam, _stageBtnBg, _mngBtnBg;
+        private RectTransform _railVpRt;
         private VectorRectGraphic _fmrsFootBg;
         private TextMeshProUGUI _fmrsFootLbl;
+        private WidgetLayoutVariant _variant = WidgetLayoutVariant.Default;
 
         // 5 visible slots in center-locked rail (idx 2 = center focus)
         private readonly VectorRectGraphic[] _slotBgs = new VectorRectGraphic[5];
@@ -115,12 +117,13 @@ namespace VectorHUD.Widgets
             VectorResources.CreateButton("ToggleDetail", root, "›", 10f, ToggleDetail, out _detailBtnBg, out _detailBtnLbl);
             VectorResources.SetTopLeft(_detailBtnBg.rectTransform, 66f, 4f, 16f, 16f);
 
-            var topSeam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(topSeam.rectTransform, 0f, 23f, 88f, 1f);
+            _topSeam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
+            VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 23f, 88f, 1f);
 
             // Center-locked 5-slot scroll viewport (y = 26..196)
             var vp = VectorResources.CreateUIObject("RailViewport", root);
-            VectorResources.SetTopLeft(vp.GetComponent<RectTransform>(), 3f, 26f, 82f, 170f);
+            _railVpRt = vp.GetComponent<RectTransform>();
+            VectorResources.SetTopLeft(_railVpRt, 3f, 26f, 82f, 170f);
             var wheelProxy = vp.AddComponent<RailWheelProxy>();
             wheelProxy.OnStep = delta => { _inspectOffset += delta; RefreshNow(FlightGlobals.ActiveVessel, true); };
 
@@ -142,27 +145,27 @@ namespace VectorHUD.Widgets
             }
 
             // Footer: STAGE + MANAGE
-            var footSeam = VectorResources.CreatePanel("FootSeam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(footSeam.rectTransform, 0f, 198f, 88f, 1f);
+            _footSeam = VectorResources.CreatePanel("FootSeam", root, VectorResources.LineSoft, Color.clear, 0f);
+            VectorResources.SetTopLeft(_footSeam.rectTransform, 0f, 198f, 88f, 1f);
 
-            VectorResources.CreateButton("StageBtn", root, "STAGE", 8.5f, FireStage, out var sBg, out var sLbl);
-            VectorResources.SetButtonStyle(sBg, sLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-            VectorResources.SetTopLeft(sBg.rectTransform, 5f, 203f, 78f, 20f);
+            VectorResources.CreateButton("StageBtn", root, "STAGE", 8.5f, FireStage, out _stageBtnBg, out var sLbl);
+            VectorResources.SetButtonStyle(_stageBtnBg, sLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
+            VectorResources.SetTopLeft(_stageBtnBg.rectTransform, 5f, 203f, 78f, 20f);
 
             if (_hasFmrs)
             {
-                VectorResources.CreateButton("ManageBtn", root, "MNG", 7.8f, OpenManager, out var mBg, out var mLbl);
-                VectorResources.SetButtonStyle(mBg, mLbl, VectorResources.AccentFill, new Color(0.220f, 0.741f, 0.973f, 0.45f), VectorResources.Accent);
-                VectorResources.SetTopLeft(mBg.rectTransform, 5f, 226f, 32f, 19f);
+                VectorResources.CreateButton("ManageBtn", root, "MNG", 7.8f, OpenManager, out _mngBtnBg, out var mLbl);
+                VectorResources.SetButtonStyle(_mngBtnBg, mLbl, VectorResources.AccentFill, new Color(0.220f, 0.741f, 0.973f, 0.45f), VectorResources.Accent);
+                VectorResources.SetTopLeft(_mngBtnBg.rectTransform, 5f, 226f, 32f, 19f);
 
                 VectorResources.CreateButton("FmrsFootBtn", root, "FMRS", 7.6f, OnCoreFmrsClick, out _fmrsFootBg, out _fmrsFootLbl);
                 VectorResources.SetTopLeft(_fmrsFootBg.rectTransform, 39f, 226f, 44f, 19f);
             }
             else
             {
-                VectorResources.CreateButton("ManageBtn", root, "MANAGE", 8.5f, OpenManager, out var mBg, out var mLbl);
-                VectorResources.SetButtonStyle(mBg, mLbl, VectorResources.AccentFill, new Color(0.220f, 0.741f, 0.973f, 0.45f), VectorResources.Accent);
-                VectorResources.SetTopLeft(mBg.rectTransform, 5f, 226f, 78f, 19f);
+                VectorResources.CreateButton("ManageBtn", root, "MANAGE", 8.5f, OpenManager, out _mngBtnBg, out var mLbl);
+                VectorResources.SetButtonStyle(_mngBtnBg, mLbl, VectorResources.AccentFill, new Color(0.220f, 0.741f, 0.973f, 0.45f), VectorResources.Accent);
+                VectorResources.SetTopLeft(_mngBtnBg.rectTransform, 5f, 226f, 78f, 19f);
             }
         }
 
@@ -438,9 +441,94 @@ namespace VectorHUD.Widgets
             RefreshNow(FlightGlobals.ActiveVessel, true);
         }
 
-        private void ApplySideLayout(bool flippedLeft)
+        public void SetVariant(WidgetLayoutVariant variant)
         {
-            if (flippedLeft)
+            variant = VectorHudSettings.SanitizeVariant("staging", variant);
+            _variant = variant;
+            float ww = _hasFmrs ? 208f : 152f;
+
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                Frame.SetCoreSize(424f, 58f);
+                Frame.ConfigureWing(WingDockAxis.Vertical, ww, 250f, alignBottom: false, verticalAlignRight: false);
+
+                VectorResources.SetTopLeft(_counterLbl.rectTransform, 4f, 7f, 40f, 16f);
+                _counterLbl.alignment = TextAlignmentOptions.Center;
+                VectorResources.SetTopLeft(_detailBtnBg.rectTransform, 14f, 28f, 20f, 20f);
+
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 48f, 0f, 1f, 58f);
+                VectorResources.SetTopLeft(_railVpRt, 52f, 4f, 288f, 50f);
+
+                for (int i = 0; i < 5; i++)
+                {
+                    VectorResources.SetTopLeft(_slotBgs[i].rectTransform, i * 58f, 0f, 56f, 50f);
+                    VectorResources.SetTopLeft(_slotNums[i].rectTransform, 2f, 6f, 52f, 16f);
+                    _slotNums[i].alignment = TextAlignmentOptions.Center;
+                    _slotNums[i].fontSize = 7.4f * VectorResources.FontScale;
+                    VectorResources.SetTopLeft(_slotDvs[i].rectTransform, 2f, 26f, 52f, 16f);
+                    _slotDvs[i].alignment = TextAlignmentOptions.Center;
+                    _slotDvs[i].fontSize = 7.2f * VectorResources.FontScale;
+                }
+
+                VectorResources.SetTopLeft(_footSeam.rectTransform, 341f, 0f, 1f, 58f);
+                VectorResources.SetTopLeft(_stageBtnBg.rectTransform, 346f, 6f, 73f, 21f);
+                if (_hasFmrs)
+                {
+                    VectorResources.SetTopLeft(_mngBtnBg.rectTransform, 346f, 31f, 29f, 21f);
+                    VectorResources.SetTopLeft(_fmrsFootBg.rectTransform, 377f, 31f, 42f, 21f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_mngBtnBg.rectTransform, 346f, 31f, 73f, 21f);
+                }
+            }
+            else
+            {
+                Frame.SetCoreSize(88f, 250f);
+                Frame.ConfigureWing(WingDockAxis.Horizontal, ww, 0f, alignBottom: false);
+
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 23f, 88f, 1f);
+                VectorResources.SetTopLeft(_railVpRt, 3f, 26f, 82f, 170f);
+
+                for (int i = 0; i < 5; i++)
+                {
+                    VectorResources.SetTopLeft(_slotBgs[i].rectTransform, 0f, i * 34f, 82f, 32f);
+                    VectorResources.SetTopLeft(_slotNums[i].rectTransform, 5f, 2f, 72f, 14f);
+                    _slotNums[i].alignment = TextAlignmentOptions.Left;
+                    _slotNums[i].fontSize = 8.5f * VectorResources.FontScale;
+                    VectorResources.SetTopLeft(_slotDvs[i].rectTransform, 5f, 16f, 72f, 14f);
+                    _slotDvs[i].alignment = TextAlignmentOptions.Left;
+                    _slotDvs[i].fontSize = 8.2f * VectorResources.FontScale;
+                }
+
+                VectorResources.SetTopLeft(_footSeam.rectTransform, 0f, 198f, 88f, 1f);
+                VectorResources.SetTopLeft(_stageBtnBg.rectTransform, 5f, 203f, 78f, 20f);
+                if (_hasFmrs)
+                {
+                    VectorResources.SetTopLeft(_mngBtnBg.rectTransform, 5f, 226f, 32f, 19f);
+                    VectorResources.SetTopLeft(_fmrsFootBg.rectTransform, 39f, 226f, 44f, 19f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_mngBtnBg.rectTransform, 5f, 226f, 78f, 19f);
+                }
+            }
+
+            ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
+            _nextPoll = 0f;
+            if (FlightGlobals.ActiveVessel != null)
+                RefreshNow(FlightGlobals.ActiveVessel, false);
+        }
+
+        private void ApplySideLayout(bool flipped)
+        {
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                VectorResources.SetTopLeft(_counterLbl.rectTransform, 4f, 7f, 40f, 16f);
+                _counterLbl.alignment = TextAlignmentOptions.Center;
+                VectorResources.SetTopLeft(_detailBtnBg.rectTransform, 14f, 28f, 20f, 20f);
+            }
+            else if (flipped)
             {
                 VectorResources.SetTopLeft(_detailBtnBg.rectTransform, 6f, 4f, 16f, 16f);
                 VectorResources.SetTopLeft(_counterLbl.rectTransform, 26f, 5f, 56f, 14f);
@@ -458,8 +546,16 @@ namespace VectorHUD.Widgets
         private void UpdateDetailToggleVisual()
         {
             bool open = Frame.IsWingOpen;
-            bool left = Frame.IsWingFlippedLeft;
-            _detailBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            if (Frame.WingAxis == WingDockAxis.Vertical)
+            {
+                bool up = Frame.IsWingFlippedUp;
+                _detailBtnLbl.text = up ? (open ? "v" : "^") : (open ? "^" : "v");
+            }
+            else
+            {
+                bool left = Frame.IsWingFlippedLeft;
+                _detailBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            }
             VectorResources.SetButtonStyle(_detailBtnBg, _detailBtnLbl,
                 open ? VectorResources.AccentFill : VectorResources.Surface1,
                 open ? VectorResources.Accent : VectorResources.Line,
@@ -734,12 +830,14 @@ namespace VectorHUD.Widgets
                 bool isNext = stgNum == nextStage && !isCur;
                 bool isDone = stgNum > curStage;
 
+                bool compactSlot = _variant == WidgetLayoutVariant.HorizontalSlim;
+
                 // Dual highlight colors (NEXT = amber, CUR = emerald green, center inspect = subtle cyan)
                 if (isNext)
                 {
                     _slotBgs[i].FillColor = new Color(0.961f, 0.620f, 0.043f, 0.11f);
                     _slotBgs[i].BorderColor = new Color(0.961f, 0.620f, 0.043f, 0.72f);
-                    _slotNums[i].text = $"S{stgNum}  NEXT";
+                    _slotNums[i].text = compactSlot ? $"S{stgNum} NXT" : $"S{stgNum}  NEXT";
                     _slotNums[i].color = VectorResources.Amber;
                     _slotDvs[i].color = VectorResources.Fg;
                 }
@@ -747,7 +845,7 @@ namespace VectorHUD.Widgets
                 {
                     _slotBgs[i].FillColor = new Color(0.133f, 0.773f, 0.369f, 0.12f);
                     _slotBgs[i].BorderColor = new Color(0.133f, 0.773f, 0.369f, 0.75f);
-                    _slotNums[i].text = $"S{stgNum}  CUR";
+                    _slotNums[i].text = compactSlot ? $"S{stgNum} CUR" : $"S{stgNum}  CUR";
                     _slotNums[i].color = VectorResources.Ok;
                     _slotDvs[i].color = VectorResources.Fg;
                 }
@@ -755,7 +853,7 @@ namespace VectorHUD.Widgets
                 {
                     _slotBgs[i].FillColor = isCenter ? VectorResources.AccentFill : Color.clear;
                     _slotBgs[i].BorderColor = isCenter ? VectorResources.Accent : Color.clear;
-                    _slotNums[i].text = isDone ? $"S{stgNum}  DONE" : $"S{stgNum}";
+                    _slotNums[i].text = isDone ? (compactSlot ? $"S{stgNum} DN" : $"S{stgNum}  DONE") : $"S{stgNum}";
                     _slotNums[i].color = isDone ? VectorResources.FgDim : VectorResources.Fg2;
                     _slotDvs[i].color = isDone ? VectorResources.FgDim : VectorResources.FgMuted;
                 }

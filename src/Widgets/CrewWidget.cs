@@ -20,9 +20,10 @@ namespace VectorHUD.Widgets
         public WidgetFrame Frame { get; }
 
         private TextMeshProUGUI _countLbl, _toggleLbl, _ctrlLbl;
-        private VectorRectGraphic _toggleBg, _ctrlBg;
+        private VectorRectGraphic _toggleBg, _ctrlBg, _topSeam, _footSeam;
         private readonly VectorRectGraphic[] _pipBgs = new VectorRectGraphic[8];
         private readonly TextMeshProUGUI[] _pipLbls = new TextMeshProUGUI[8];
+        private WidgetLayoutVariant _variant = WidgetLayoutVariant.Default;
 
         // Roster wing
         private RectTransform _rosterContent;
@@ -56,8 +57,8 @@ namespace VectorHUD.Widgets
             VectorResources.CreateButton("CrewToggle", root, "›", 10f, ToggleRoster, out _toggleBg, out _toggleLbl);
             VectorResources.SetTopLeft(_toggleBg.rectTransform, 68f, 5f, 18f, 18f);
 
-            var topSeam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(topSeam.rectTransform, 0f, 27f, 92f, 1f);
+            _topSeam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
+            VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 27f, 92f, 1f);
 
             // 4x2 Seat Role Pips
             for (int i = 0; i < 8; i++)
@@ -71,8 +72,8 @@ namespace VectorHUD.Widgets
             }
 
             // Control authority footer
-            var footSeam = VectorResources.CreatePanel("FootSeam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(footSeam.rectTransform, 0f, 79f, 92f, 1f);
+            _footSeam = VectorResources.CreatePanel("FootSeam", root, VectorResources.LineSoft, Color.clear, 0f);
+            VectorResources.SetTopLeft(_footSeam.rectTransform, 0f, 79f, 92f, 1f);
 
             _ctrlBg = VectorResources.CreatePanel("CtrlPill", root, VectorResources.OkFill, new Color(0.133f, 0.773f, 0.369f, 0.45f), 1f);
             VectorResources.SetTopLeft(_ctrlBg.rectTransform, 8f, 84f, 76f, 16f);
@@ -107,9 +108,107 @@ namespace VectorHUD.Widgets
             if (next) RebuildRoster(FlightGlobals.ActiveVessel);
         }
 
-        private void ApplySideLayout(bool flippedLeft)
+        public void SetVariant(WidgetLayoutVariant variant)
         {
-            if (flippedLeft)
+            variant = VectorHudSettings.SanitizeVariant("crew", variant);
+            _variant = variant;
+
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                Frame.SetCoreSize(264f, 28f);
+                Frame.ConfigureWing(WingDockAxis.Vertical, 264f, 106f, alignBottom: false, verticalAlignRight: true);
+
+                _topSeam.gameObject.SetActive(false);
+                _footSeam.gameObject.SetActive(false);
+
+                VectorResources.SetTopLeft(_countLbl.rectTransform, 6f, 6f, 38f, 16f);
+                _countLbl.fontSize = 8.4f * VectorResources.FontScale;
+                _countLbl.alignment = TextAlignmentOptions.MidlineLeft;
+
+                for (int i = 0; i < 8; i++)
+                {
+                    VectorResources.SetTopLeft(_pipBgs[i].rectTransform, 46f + i * 17f, 6f, 15f, 16f);
+                    _pipLbls[i].fontSize = 7.4f * VectorResources.FontScale;
+                }
+
+                VectorResources.SetTopLeft(_ctrlBg.rectTransform, 186f, 6f, 52f, 16f);
+                _ctrlLbl.fontSize = 7.2f * VectorResources.FontScale;
+                VectorResources.SetTopLeft(_toggleBg.rectTransform, 242f, 5f, 17f, 18f);
+            }
+            else if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                Frame.SetCoreSize(60f, 144f);
+                Frame.ConfigureWing(WingDockAxis.Horizontal, 264f, 106f, alignBottom: false);
+
+                _topSeam.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 24f, 60f, 1f);
+                _footSeam.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_footSeam.rectTransform, 0f, 112f, 60f, 1f);
+
+                _countLbl.fontSize = 8.4f * VectorResources.FontScale;
+
+                for (int i = 0; i < 8; i++)
+                {
+                    int r = i / 2;
+                    int c = i % 2;
+                    VectorResources.SetTopLeft(_pipBgs[i].rectTransform, 11f + c * 20f, 29f + r * 20f, 18f, 18f);
+                    _pipLbls[i].fontSize = 8.0f * VectorResources.FontScale;
+                }
+
+                VectorResources.SetTopLeft(_ctrlBg.rectTransform, 5f, 118f, 50f, 20f);
+                _ctrlLbl.fontSize = 6.8f * VectorResources.FontScale;
+            }
+            else
+            {
+                Frame.SetCoreSize(92f, 106f);
+                Frame.ConfigureWing(WingDockAxis.Horizontal, 264f, 0f, alignBottom: false);
+
+                _topSeam.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 27f, 92f, 1f);
+                _footSeam.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_footSeam.rectTransform, 0f, 79f, 92f, 1f);
+
+                _countLbl.fontSize = 10.5f * VectorResources.FontScale;
+
+                for (int i = 0; i < 8; i++)
+                {
+                    int r = i / 4;
+                    int c = i % 4;
+                    VectorResources.SetTopLeft(_pipBgs[i].rectTransform, 8f + c * 20f, 34f + r * 20f, 17f, 17f);
+                    _pipLbls[i].fontSize = 8.0f * VectorResources.FontScale;
+                }
+
+                VectorResources.SetTopLeft(_ctrlBg.rectTransform, 8f, 84f, 76f, 16f);
+                _ctrlLbl.fontSize = 7.5f * VectorResources.FontScale;
+            }
+
+            ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
+        }
+
+        private void ApplySideLayout(bool flipped)
+        {
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                VectorResources.SetTopLeft(_countLbl.rectTransform, 6f, 6f, 38f, 16f);
+                _countLbl.alignment = TextAlignmentOptions.MidlineLeft;
+                VectorResources.SetTopLeft(_toggleBg.rectTransform, 242f, 5f, 17f, 18f);
+            }
+            else if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_toggleBg.rectTransform, 4f, 4f, 16f, 16f);
+                    VectorResources.SetTopLeft(_countLbl.rectTransform, 22f, 4f, 34f, 16f);
+                    _countLbl.alignment = TextAlignmentOptions.Right;
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_countLbl.rectTransform, 5f, 4f, 34f, 16f);
+                    _countLbl.alignment = TextAlignmentOptions.Left;
+                    VectorResources.SetTopLeft(_toggleBg.rectTransform, 40f, 4f, 16f, 16f);
+                }
+            }
+            else if (flipped)
             {
                 VectorResources.SetTopLeft(_toggleBg.rectTransform, 6f, 5f, 18f, 18f);
                 VectorResources.SetTopLeft(_countLbl.rectTransform, 28f, 6f, 58f, 16f);
@@ -127,8 +226,16 @@ namespace VectorHUD.Widgets
         private void UpdateToggleVisual()
         {
             bool open = Frame.IsWingOpen;
-            bool left = Frame.IsWingFlippedLeft;
-            _toggleLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            if (Frame.WingAxis == WingDockAxis.Vertical)
+            {
+                bool up = Frame.IsWingFlippedUp;
+                _toggleLbl.text = up ? (open ? "v" : "^") : (open ? "^" : "v");
+            }
+            else
+            {
+                bool left = Frame.IsWingFlippedLeft;
+                _toggleLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            }
             VectorResources.SetButtonStyle(_toggleBg, _toggleLbl,
                 open ? VectorResources.AccentFill : VectorResources.Surface1,
                 open ? VectorResources.Accent : VectorResources.Line,

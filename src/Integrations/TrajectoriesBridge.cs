@@ -69,6 +69,13 @@ namespace VectorHUD.Integrations
         public double SolveMs { get; private set; }
         public int ErrorCount { get; private set; }
 
+        // Bank-angle / FNPEG-lite telemetry (populated at 0 B GC when VectorTrajectories is active)
+        public bool HasBankSolver => _vtSetBankConfig != null && _vtBankTelemetry != null;
+        public bool HasSolvedBank { get; private set; }
+        public double SolvedBankDeg { get; private set; }
+        public double DownrangeErrMeters { get; private set; }
+        public double CrossrangeErrMeters { get; private set; }
+
         private float _lastPollTime = -10f;
 
         // ==================== VectorTrajectories compiled delegates ====================
@@ -83,12 +90,16 @@ namespace VectorHUD.Integrations
         private delegate bool VtAtmoEntryInvoker(out double entryUT);
         private delegate bool VtGetBandInvoker(int index, out double deg, out bool horizon, out bool retro);
         private delegate void VtSetBandInvoker(int index, double deg, bool horizon, bool retro);
+        private delegate void VtSetBankConfigInvoker(bool enabled, double maxBankDeg, double fixedBankDeg, bool invertLift, double terminalCutoffMach);
+        private delegate bool VtBankTelemetryInvoker(out bool hasSolvedBank, out double solvedBankDeg, out double downrangeErrMeters, out double crossrangeErrMeters);
 
         private Func<bool> _vtIsActive;
         private VtTelemetryInvoker _vtTelemetry;
         private VtAtmoEntryInvoker _vtAtmoEntry;
         private VtGetBandInvoker _vtGetBand;
         private VtSetBandInvoker _vtSetBand;
+        private VtSetBankConfigInvoker _vtSetBankConfig;
+        private VtBankTelemetryInvoker _vtBankTelemetry;
         private PropertyInfo _vtDisplay, _vtFlight, _vtFixed, _vtComplete, _vtCache, _vtAutoUpd, _vtDefRetro, _vtStep, _vtMaxPatch;
         private PropertyInfo _vtIsPro, _vtIsRetro;
         private Action _vtSetPro, _vtSetRetro, _vtTgtKsc, _vtTgtImp, _vtTgtVes, _vtTgtWp, _vtTgtClear, _vtRecalc;
@@ -180,6 +191,12 @@ namespace VectorHUD.Integrations
 
             MethodInfo mSb = tApi.GetMethod("SetDescentBand", ps);
             if (mSb != null) _vtSetBand = (VtSetBandInvoker)Delegate.CreateDelegate(typeof(VtSetBandInvoker), mSb);
+
+            MethodInfo mBankCfg = tApi.GetMethod("SetBankGuidanceConfig", ps);
+            if (mBankCfg != null) _vtSetBankConfig = (VtSetBankConfigInvoker)Delegate.CreateDelegate(typeof(VtSetBankConfigInvoker), mBankCfg);
+
+            MethodInfo mBankTel = tApi.GetMethod("TryGetBankTelemetry", ps);
+            if (mBankTel != null) _vtBankTelemetry = (VtBankTelemetryInvoker)Delegate.CreateDelegate(typeof(VtBankTelemetryInvoker), mBankTel);
 
             _vtDisplay = tApi.GetProperty("DisplayTrajectories", ps);
             _vtFlight = tApi.GetProperty("DisplayInFlight", ps);
@@ -373,6 +390,31 @@ namespace VectorHUD.Integrations
                     HasAtmoEntry = false;
                     AtmoEntryUT = 0.0;
                 }
+
+                if (_vtBankTelemetry != null &&
+                    _vtBankTelemetry(out bool hasBank, out double bankDeg, out double drErr, out double crErr))
+                {
+                    HasSolvedBank = hasBank;
+                    SolvedBankDeg = bankDeg;
+                    DownrangeErrMeters = drErr;
+                    CrossrangeErrMeters = crErr;
+                }
+                else
+                {
+                    HasSolvedBank = false;
+                    SolvedBankDeg = 0.0;
+                    DownrangeErrMeters = 0.0;
+                    CrossrangeErrMeters = 0.0;
+                }
+            }
+            catch { }
+        }
+
+        public void SetBankGuidanceConfig(bool enabled, double maxBankDeg, double fixedBankDeg, bool invertLift, double terminalCutoffMach)
+        {
+            try
+            {
+                _vtSetBankConfig?.Invoke(enabled, maxBankDeg, fixedBankDeg, invertLift, terminalCutoffMach);
             }
             catch { }
         }
@@ -455,8 +497,19 @@ namespace VectorHUD.Integrations
                             double dLon = WrapLon(TargetLon - ImpactLon);
                             TargetNorthMeters = GreatCircle(r, ImpactLat, TargetLon, TargetLat, TargetLon) * (dLat >= 0.0 ? 1.0 : -1.0);
                             TargetEastMeters = GreatCircle(r, TargetLat, ImpactLon, TargetLat, TargetLon) * (dLon >= 0.0 ? 1.0 : -1.0);
+
+                            // Compute exact spherical Downrange / Crossrange fallback for legacy Trajectories 2.4
+                            Vector3d vPos = v.GetWorldPos3D() - body.position;
+                            Vector3d airVel = v.obt_velocity - body.getRFrmVel(body.position + vPos);
+                            Vector3d tgtPos = body.GetWorldSurfacePosition(TargetLat, TargetLon, 0.0) - body.position;
+                            ComputeSphericalDownCross(r, vPos, airVel, (Vector3d)impPos.Value, tgtPos,
+                                out double drM, out double crM);
+                            DownrangeErrMeters = drM;
+                            CrossrangeErrMeters = crM;
                         }
                     }
+                    HasSolvedBank = false;
+                    SolvedBankDeg = 0.0;
 
                     Vector3? pDir = _lgPlanned?.Invoke(null, null) as Vector3?;
                     Vector3? cDir = _lgCorrected?.Invoke(null, null) as Vector3?;
@@ -490,6 +543,81 @@ namespace VectorHUD.Integrations
                 }
             }
             catch { }
+        }
+
+        /// <summary>
+        /// Evaluates the active 4-band Descent Profile angle-of-attack (radians) at the vessel's current altitude.
+        /// Zero allocations; compatible with both VectorTrajectories and legacy Trajectories 2.4.
+        /// </summary>
+        public bool TryEvaluateProfileAoA(Vessel v, out double aoaRad)
+        {
+            aoaRad = Math.PI;
+            if (!IsInstalled || v == null || v.mainBody == null) return false;
+
+            CelestialBody body = v.mainBody;
+            Vector3d pos = v.GetWorldPos3D() - body.position;
+            Vector3d airVel = v.obt_velocity - body.getRFrmVel(body.position + pos);
+            if (airVel.sqrMagnitude < 1.0) return false;
+
+            double alt = pos.magnitude - body.Radius;
+            double atmoD = body.atmosphere ? body.atmosphereDepth : 1.0;
+            double frac = atmoD > 1.0 ? Math.Max(0.0, Math.Min(1.0, alt / atmoD)) : 0.0;
+
+            if (frac > 0.5)
+            {
+                double t = Math.Min(1.0, (frac - 0.5) * 2.0);
+                aoaRad = LerpAngleRad(EvalBandAoA(1, pos, airVel), EvalBandAoA(0, pos, airVel), t);
+            }
+            else if (frac > 0.25)
+            {
+                double t = frac * 4.0 - 1.0;
+                aoaRad = LerpAngleRad(EvalBandAoA(2, pos, airVel), EvalBandAoA(1, pos, airVel), t);
+            }
+            else if (frac > 0.05)
+            {
+                double t = (frac - 0.05) * 5.0;
+                aoaRad = LerpAngleRad(EvalBandAoA(3, pos, airVel), EvalBandAoA(2, pos, airVel), t);
+            }
+            else
+            {
+                aoaRad = EvalBandAoA(3, pos, airVel);
+            }
+            return true;
+        }
+
+        private static void ComputeSphericalDownCross(
+            double bodyRadius, Vector3d refPos, Vector3d airVel, Vector3d impPos, Vector3d tgtPos,
+            out double downrangeMeters, out double crossrangeMeters)
+        {
+            downrangeMeters = 0.0;
+            crossrangeMeters = 0.0;
+            double rRef = refPos.magnitude, rImp = impPos.magnitude, rTgt = tgtPos.magnitude;
+            if (rRef < 1.0 || rImp < 1.0 || rTgt < 1.0) return;
+
+            Vector3d p0 = refPos / rRef;
+            Vector3d pi = impPos / rImp;
+            Vector3d pt = tgtPos / rTgt;
+            Vector3d vh = airVel - p0 * Vector3d.Dot(p0, airVel);
+            bool hasVel = vh.sqrMagnitude > 1.0;
+
+            Vector3d fRaw = pt - p0 * Vector3d.Dot(p0, pt);
+            Vector3d fwd;
+            if (fRaw.sqrMagnitude > 1e-10)
+            {
+                fwd = fRaw.normalized;
+                if (hasVel && Vector3d.Dot(fwd, vh) < 0.0) fwd = vh.normalized;
+            }
+            else if (hasVel) fwd = vh.normalized;
+            else return;
+
+            Vector3d left = Vector3d.Cross(fwd, p0);
+            if (left.sqrMagnitude < 1e-10) return;
+            left.Normalize();
+
+            double thImp = Math.Atan2(Vector3d.Dot(pi, fwd), Vector3d.Dot(pi, p0));
+            double thTgt = Math.Atan2(Vector3d.Dot(pt, fwd), Vector3d.Dot(pt, p0));
+            downrangeMeters = bodyRadius * (thImp - thTgt);
+            crossrangeMeters = bodyRadius * Math.Asin(Math.Max(-1.0, Math.Min(1.0, Vector3d.Dot(pi, left))));
         }
 
         /// <summary>

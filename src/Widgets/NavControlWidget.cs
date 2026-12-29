@@ -33,8 +33,9 @@ namespace VectorHUD.Widgets
 
         private VectorNavBallGraphic _navBall;
         private TextMeshProUGUI _frameLbl, _velVal, _guidLbl, _ascLbl, _trjLbl, _thrVal, _gVal, _hdgVal, _pitVal, _rolVal;
-        private VectorRectGraphic _frameBg, _guidBg, _ascBg, _ascIcon, _trjBg, _trjIcon, _thrBar, _gBar, _gPeakTick, _vSeam, _attCloseBg, _botBg;
+        private VectorRectGraphic _topSeam, _frameBg, _guidBg, _ascBg, _ascIcon, _trjBg, _trjIcon, _thrBar, _gBar, _gPeakTick, _vSeam, _attCloseBg, _botBg;
         private RectTransform _navPaneRt, _railPaneRt;
+        private WidgetLayoutVariant _variant = WidgetLayoutVariant.Default;
 
         // Vessel system buttons
         private VectorRectGraphic _rcsBg, _brkBg, _gearBg, _lghtBg;
@@ -71,9 +72,28 @@ namespace VectorHUD.Widgets
         private bool _trjGuidActive;
         private float _nextTrjGuidTime;
         private GuidanceCommand _activeCmd = GuidanceCommand.Hold;
+        private readonly ReentryBankController _bankCtrl = new ReentryBankController();
+        public ReentryBankController BankController => _bankCtrl;
         public bool IsTrjGuidActive => _trjGuidActive;
         public bool CanUseTrjGuid => (_mj != null && _mj.HasVesselMechJeb || HasStarshipFlapGncApi) && _trj != null && _trj.IsInstalled;
         public event Action OnTrjGuidChanged;
+
+        public void SyncBankConfigToSolver()
+        {
+            if (_trj == null || !_trj.IsInstalled || _cfg == null) return;
+            bool enableBank = _cfg.ReentryMode == ReentryGuidMode.BankSTurn;
+            _trj.SetBankGuidanceConfig(
+                enableBank,
+                _cfg.ReentryMaxBankDeg,
+                _cfg.ReentryFixedBankDeg,
+                _cfg.ReentryInvertLift,
+                _cfg.ReentryCutoffMach);
+        }
+
+        public void RequestManualRollFlip()
+        {
+            _bankCtrl.RequestManualFlip();
+        }
 
         // Soft-optional compiled delegate to StarshipFlaps.StarshipFlapGuidanceAPI (zero hard dependency!)
         private static bool s_sfApiResolved;
@@ -147,8 +167,8 @@ namespace VectorHUD.Widgets
             Transform root = Frame.ContentRect;
 
             // TOP BAR (h = 30)
-            var topSeam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(topSeam.rectTransform, 0f, 30f, 380f, 1f);
+            _topSeam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
+            VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 30f, 380f, 1f);
 
             VectorResources.CreateButton("FrameBtn", root, "OBT", 9.5f, CycleSpeedFrame, out _frameBg, out _frameLbl);
             VectorResources.SetButtonStyle(_frameBg, _frameLbl, VectorResources.Surface1, VectorResources.LineStrong, VectorResources.Fg);
@@ -527,8 +547,123 @@ namespace VectorHUD.Widgets
             }
         }
 
+        public void SetVariant(WidgetLayoutVariant variant)
+        {
+            variant = VectorHudSettings.SanitizeVariant("nav", variant);
+            _variant = variant;
+
+            if (_variant == WidgetLayoutVariant.Vertical)
+            {
+                // Preserves full 194x194 NavBall while saving 94px horizontal width by docking Guidance Rail underneath!
+                Frame.SetCoreSize(286f, 393f);
+                Frame.ConfigureWing(WingDockAxis.Horizontal, 188f, 300f, alignBottom: true);
+
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 30f, 286f, 1f);
+                VectorResources.SetTopLeft(_navPaneRt, 0f, 31f, 286f, 237f);
+                VectorResources.SetTopLeft(_vSeam.rectTransform, 0f, 268f, 286f, 1f);
+                VectorResources.SetTopLeft(_railPaneRt, 0f, 269f, 286f, 92f);
+
+                // Top bar: OBT | full-size Velocity | GUID
+                VectorResources.SetTopLeft(_frameBg.rectTransform, 6f, 5f, 42f, 20f);
+                VectorResources.SetTopLeft(_velVal.rectTransform, 52f, 2f, 174f, 26f);
+                VectorResources.SetTopLeft(_guidBg.rectTransform, 230f, 5f, 50f, 20f);
+
+                // Guidance Block Row 1: HOLD + optional TRJ + optional ASC
+                bool hasTrj = _trj != null && _trj.IsInstalled;
+                bool hasAsc = _asc != null && _mj.IsMechJebInstalled;
+                float holdW = (hasTrj && hasAsc) ? 110f : ((hasTrj || hasAsc) ? 186f : 274f);
+                VectorResources.SetTopLeft(_gBgs[0].rectTransform, 6f, 5f, holdW, 22f);
+                _gBgs[0].GlyphOffset = new Vector2(-24f, 0f);
+                _gBgs[0].SetVerticesDirty();
+                VectorResources.Stretch(_gLbls[0].rectTransform, 24f, 0f, 4f, 0f);
+
+                if (hasTrj && hasAsc)
+                {
+                    VectorResources.SetTopLeft(_trjBg.rectTransform, 122f, 274f, 76f, 22f);
+                    VectorResources.SetTopLeft(_trjIcon.rectTransform, 14f, 4f, 12f, 14f);
+                    VectorResources.SetTopLeft(_ascBg.rectTransform, 204f, 274f, 76f, 22f);
+                    VectorResources.SetTopLeft(_ascIcon.rectTransform, 14f, 4f, 12f, 14f);
+                }
+                else if (hasTrj)
+                {
+                    VectorResources.SetTopLeft(_trjBg.rectTransform, 198f, 274f, 82f, 22f);
+                    VectorResources.SetTopLeft(_trjIcon.rectTransform, 16f, 4f, 12f, 14f);
+                }
+                else if (hasAsc)
+                {
+                    VectorResources.SetTopLeft(_ascBg.rectTransform, 198f, 274f, 82f, 22f);
+                    VectorResources.SetTopLeft(_ascIcon.rectTransform, 16f, 4f, 12f, 14f);
+                }
+
+                // Guidance Block Rows 2-3: 5x2 paired vertical columns (PRO/RET, NML/ANM, RAD+/RAD-, TGT/ATGT, NODE/ATT)
+                for (int i = 1; i < _gCmds.Length; i++)
+                {
+                    int col = (i - 1) / 2;
+                    int row = (i - 1) % 2;
+                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f + col * 55.5f, 31f + row * 30f, 52f, 27f);
+                    _gBgs[i].SetVerticesDirty();
+                }
+
+                // Bottom Utility Bar (y = 361..393)
+                VectorResources.SetTopLeft(_botBg.rectTransform, 0f, 361f, 286f, 32f);
+                VectorResources.SetTopLeft(_rcsBg.rectTransform, 6f, 366f, 36f, 22f);
+                VectorResources.SetTopLeft(_brkBg.rectTransform, 45f, 366f, 36f, 22f);
+                VectorResources.SetTopLeft(_gearBg.rectTransform, 84f, 366f, 40f, 22f);
+                VectorResources.SetTopLeft(_lghtBg.rectTransform, 127f, 366f, 40f, 22f);
+                VectorResources.SetTopLeft(_abortTrackBg.rectTransform, 174f, 366f, 106f, 22f);
+            }
+            else
+            {
+                Frame.SetCoreSize(380f, 300f);
+                Frame.ConfigureWing(WingDockAxis.Horizontal, 188f, 0f, alignBottom: false);
+
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 30f, 380f, 1f);
+                VectorResources.SetTopLeft(_trjIcon.rectTransform, 3f, 3f, 12f, 14f);
+                VectorResources.SetTopLeft(_ascIcon.rectTransform, 3f, 3f, 12f, 14f);
+
+                VectorResources.SetTopLeft(_gBgs[0].rectTransform, 6f, 5f, 81f, 30f);
+                _gBgs[0].GlyphOffset = new Vector2(-20f, 0f);
+                _gBgs[0].SetVerticesDirty();
+                VectorResources.Stretch(_gLbls[0].rectTransform, 27f, 0f, 4f, 0f);
+
+                for (int i = 1; i < _gCmds.Length; i++)
+                {
+                    int r = (i - 1) / 2;
+                    int c = (i - 1) % 2;
+                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f + c * 42f, 39f + r * 38f, 39f, 34f);
+                    _gBgs[i].SetVerticesDirty();
+                }
+
+                VectorResources.SetTopLeft(_botBg.rectTransform, 0f, 268f, 380f, 32f);
+                VectorResources.SetTopLeft(_rcsBg.rectTransform, 8f, 273f, 40f, 22f);
+                VectorResources.SetTopLeft(_brkBg.rectTransform, 52f, 273f, 40f, 22f);
+                VectorResources.SetTopLeft(_gearBg.rectTransform, 96f, 273f, 44f, 22f);
+                VectorResources.SetTopLeft(_lghtBg.rectTransform, 144f, 273f, 44f, 22f);
+                VectorResources.SetTopLeft(_abortTrackBg.rectTransform, 250f, 273f, 122f, 22f);
+            }
+
+            ApplySideLayout(Frame.IsWingFlippedLeft);
+        }
+
         private void ApplySideLayout(bool flippedLeft)
         {
+            if (_variant == WidgetLayoutVariant.Vertical)
+            {
+                if (flippedLeft)
+                {
+                    VectorResources.SetTopLeft(_attCloseBg.rectTransform, 7f, 6f, 20f, 20f);
+                    VectorResources.SetTopLeft(_liveBg.rectTransform, 31f, 6f, 72f, 20f);
+                    VectorResources.SetTopLeft(_planBg.rectTransform, 105f, 6f, 72f, 20f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_liveBg.rectTransform, 7f, 6f, 72f, 20f);
+                    VectorResources.SetTopLeft(_planBg.rectTransform, 81f, 6f, 72f, 20f);
+                    VectorResources.SetTopLeft(_attCloseBg.rectTransform, 160f, 6f, 20f, 20f);
+                }
+                return;
+            }
+
             if (flippedLeft)
             {
                 // Mirror Guidance Rail to LEFT edge directly adjacent to left-expanding ATT wing!
@@ -572,6 +707,7 @@ namespace VectorHUD.Widgets
             if (v.id != _lastVesselId)
             {
                 _lastVesselId = v.id;
+                _bankCtrl.Reset();
                 if (_trjGuidActive) DisengageTrjGuidance(false);
             }
 
@@ -691,69 +827,132 @@ namespace VectorHUD.Widgets
             // Keep Trajectories telemetry fresh even if Altimetry is hidden (internally rate-limited at 12.5 Hz)
             _trj?.Poll(v);
 
-            // Trajectories native Vector NavBall entry guidance markers (Planned reference + Corrected steering)
+            bool bankMode = _cfg.ReentryMode == ReentryGuidMode.BankSTurn;
+            bool needBankEval = bankMode && _trj != null && _trj.IsInstalled && !v.LandedOrSplashed &&
+                                (_trjGuidActive || _trj.DisplayTrajectories || (_reentryPopup != null && _reentryPopup.IsOpen));
+            if (!needBankEval && _bankCtrl.HasValidCue)
+                _bankCtrl.Reset();
+
+            // Rate-limited (~8.3 Hz) Bank-Angle S-Turn + TRJ GUID evaluation (0 B GC!)
+            bool doGuidTick = Time.unscaledTime >= _nextTrjGuidTime;
+            if (doGuidTick && (needBankEval || _trjGuidActive))
+            {
+                _nextTrjGuidTime = Time.unscaledTime + 0.12f;
+                SyncBankConfigToSolver();
+
+                bool bankValid = false;
+                Vector3 bankNose = Vector3.zero;
+                Vector3 bankDorsal = Vector3.zero;
+                if (needBankEval)
+                    bankValid = _bankCtrl.UpdateGuidance(v, _trj, _cfg, out bankNose, out bankDorsal);
+                else
+                    _bankCtrl.Reset();
+
+                // Live TRJ GUID autopilot tracking:
+                // - S-TURN mode: stability-axis banked (nose, dorsal) -> exact AoA, zero sideslip, smooth roll reversals!
+                // - DIRECT mode: existing pitch/yaw CorrectedDir with wings-level roll=0.
+                // Feeds BOTH MechJeb2 SmartASS AND StarshipFlaps Precision Flap GNC simultaneously!
+                if (_trjGuidActive)
+                {
+                    if ((!_mj.HasVesselMechJeb && !HasStarshipFlapGncApi) || v.LandedOrSplashed || (_asc != null && _asc.IsEngaged))
+                    {
+                        DisengageTrjGuidance(false);
+                    }
+                    else
+                    {
+                        Vector3 steerDir = Vector3.zero;
+                        Vector3 dorsalDes = Vector3.zero;
+
+                        if (bankMode && bankValid && bankNose.sqrMagnitude > 0.01f)
+                        {
+                            steerDir = bankNose;
+                            dorsalDes = bankDorsal;
+                        }
+                        else
+                        {
+                            if (_trj != null && _trj.HasNavGuidance)
+                            {
+                                if (_trj.HasTarget && _trj.HasImpact && _trj.CorrectedDir.sqrMagnitude > 0.01f)
+                                    steerDir = _trj.CorrectedDir.normalized;
+                                else if (_trj.PlannedDir.sqrMagnitude > 0.01f)
+                                    steerDir = _trj.PlannedDir.normalized;
+                            }
+                            if (steerDir.sqrMagnitude <= 0.01f && _trj != null)
+                                _trj.TryComputeLocalPlannedDir(v, out steerDir);
+                            if (steerDir.sqrMagnitude <= 0.01f && v.srf_velocity.sqrMagnitude > 1.0)
+                                steerDir = (_trj != null && _trj.IsProgradeEntry) ? (Vector3)v.srf_velocity.normalized : -(Vector3)v.srf_velocity.normalized;
+
+                            if (steerDir.sqrMagnitude > 0.01f)
+                            {
+                                dorsalDes = Vector3.ProjectOnPlane(up, steerDir);
+                                if (dorsalDes.sqrMagnitude < 1e-4f) dorsalDes = -rt.forward;
+                                dorsalDes.Normalize();
+                            }
+                        }
+
+                        if (steerDir.sqrMagnitude > 0.01f)
+                        {
+                            if (_mj.HasVesselMechJeb)
+                            {
+                                double trjPit = Mathf.Asin(Mathf.Clamp(Vector3.Dot(steerDir, up), -1f, 1f)) * Mathf.Rad2Deg;
+                                Vector3 hdgRef = Math.Abs(trjPit) > 88.5
+                                    ? Vector3.ProjectOnPlane((Vector3)v.srf_velocity, up)
+                                    : steerDir;
+                                if (hdgRef.sqrMagnitude < 1e-4f) hdgRef = north;
+                                double trjHdg = (Mathf.Atan2(Vector3.Dot(hdgRef, east), Vector3.Dot(hdgRef, north)) * Mathf.Rad2Deg + 360f) % 360f;
+
+                                double trjRol = 0.0;
+                                if (bankMode && dorsalDes.sqrMagnitude > 0.01f)
+                                {
+                                    Vector3 fRight = Vector3.Cross(up, steerDir);
+                                    if (fRight.sqrMagnitude > 1e-6f)
+                                    {
+                                        fRight.Normalize();
+                                        Vector3 fUp = Vector3.Cross(steerDir, fRight).normalized;
+                                        trjRol = Mathf.Atan2(Vector3.Dot(dorsalDes, fRight), Vector3.Dot(dorsalDes, fUp)) * Mathf.Rad2Deg;
+                                    }
+                                }
+
+                                _mj.ApplyGuidance(v, GuidanceCommand.SurfaceAtt, FlightGlobals.SpeedDisplayModes.Surface,
+                                    trjHdg, trjPit, trjRol, lockRoll: true, resetPid: false, preferStockSas: false);
+                            }
+
+                            // Feed exact 3D nose + banked dorsal vector directly into StarshipFlaps Precision GNC!
+                            EnsureStarshipFlapApi();
+                            if (s_sfSetTarget != null)
+                            {
+                                s_sfSetTarget(v, steerDir, dorsalDes, true, 0.45f);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Trajectories native Vector NavBall entry guidance markers (Planned ref + Corrected/Banked steering + Rim Bank Cue!)
             bool showTrajMarkers = _trj != null && _trj.IsInstalled && _trj.HasNavGuidance &&
                                    (_trjGuidActive || _trj.HasTarget || _trj.DisplayTrajectories || (_reentryPopup != null && _reentryPopup.IsOpen));
             if (showTrajMarkers)
             {
                 _navBall.TrajPlanned = new NavMarkerData { WorldDir = _trj.PlannedDir, Valid = _trj.PlannedDir.sqrMagnitude > 0.01f };
-                bool showCorrected = _trj.HasTarget && _trj.HasImpact && _trj.CorrectedDir.sqrMagnitude > 0.01f;
-                _navBall.TrajCorrected = new NavMarkerData { WorldDir = _trj.CorrectedDir, Valid = showCorrected };
+                if (bankMode && _bankCtrl.HasValidCue)
+                {
+                    _navBall.TrajCorrected = new NavMarkerData { WorldDir = _bankCtrl.BankedNoseDir, Valid = true };
+                    _navBall.TrajBankCueValid = _bankCtrl.Phase != ReentryBankPhase.Idle;
+                    _navBall.TrajBankDorsalDir = _bankCtrl.BankedDorsalDir;
+                    _navBall.TrajBankReversing = _bankCtrl.Phase == ReentryBankPhase.Reversing;
+                }
+                else
+                {
+                    bool showCorrected = _trj.HasTarget && _trj.HasImpact && _trj.CorrectedDir.sqrMagnitude > 0.01f;
+                    _navBall.TrajCorrected = new NavMarkerData { WorldDir = _trj.CorrectedDir, Valid = showCorrected };
+                    _navBall.TrajBankCueValid = false;
+                }
             }
             else
             {
                 _navBall.TrajPlanned.Valid = false;
                 _navBall.TrajCorrected.Valid = false;
-            }
-
-            // Live TRJ GUID auto-tracking: follows CorrectedDir (with Target) or PlannedDir (exact 4-band AoA/HRZ Descent Profile!)
-            // Feeds BOTH MechJeb2 SmartASS AND StarshipFlaps Precision Flap GNC simultaneously!
-            if (_trjGuidActive && Time.unscaledTime >= _nextTrjGuidTime)
-            {
-                _nextTrjGuidTime = Time.unscaledTime + 0.12f; // ~8 Hz smooth steering updates
-                if ((!_mj.HasVesselMechJeb && !HasStarshipFlapGncApi) || v.LandedOrSplashed || (_asc != null && _asc.IsEngaged))
-                {
-                    DisengageTrjGuidance(false);
-                }
-                else
-                {
-                    Vector3 steerDir = Vector3.zero;
-                    if (_trj != null && _trj.HasNavGuidance)
-                    {
-                        if (_trj.HasTarget && _trj.HasImpact && _trj.CorrectedDir.sqrMagnitude > 0.01f)
-                            steerDir = _trj.CorrectedDir.normalized;
-                        else if (_trj.PlannedDir.sqrMagnitude > 0.01f)
-                            steerDir = _trj.PlannedDir.normalized;
-                    }
-                    if (steerDir.sqrMagnitude <= 0.01f && _trj != null)
-                        _trj.TryComputeLocalPlannedDir(v, out steerDir);
-                    if (steerDir.sqrMagnitude <= 0.01f && v.srf_velocity.sqrMagnitude > 1.0)
-                        steerDir = (_trj != null && _trj.IsProgradeEntry) ? (Vector3)v.srf_velocity.normalized : -(Vector3)v.srf_velocity.normalized;
-
-                    if (steerDir.sqrMagnitude > 0.01f)
-                    {
-                        if (_mj.HasVesselMechJeb)
-                        {
-                            double trjPit = Mathf.Asin(Mathf.Clamp(Vector3.Dot(steerDir, up), -1f, 1f)) * Mathf.Rad2Deg;
-                            Vector3 hdgRef = Math.Abs(trjPit) > 88.5
-                                ? Vector3.ProjectOnPlane((Vector3)v.srf_velocity, up)
-                                : steerDir;
-                            if (hdgRef.sqrMagnitude < 1e-4f) hdgRef = north;
-                            double trjHdg = (Mathf.Atan2(Vector3.Dot(hdgRef, east), Vector3.Dot(hdgRef, north)) * Mathf.Rad2Deg + 360f) % 360f;
-                            _mj.ApplyGuidance(v, GuidanceCommand.SurfaceAtt, FlightGlobals.SpeedDisplayModes.Surface,
-                                trjHdg, trjPit, 0.0, lockRoll: true, resetPid: false, preferStockSas: false);
-                        }
-
-                        // Feed exact 3D nose + wings-level dorsal vector directly into StarshipFlaps Precision GNC!
-                        EnsureStarshipFlapApi();
-                        if (s_sfSetTarget != null)
-                        {
-                            Vector3 dorsalDes = Vector3.ProjectOnPlane(up, steerDir);
-                            if (dorsalDes.sqrMagnitude < 1e-4f) dorsalDes = -rt.forward;
-                            s_sfSetTarget(v, steerDir, dorsalDes.normalized, true, 0.45f);
-                        }
-                    }
-                }
+                _navBall.TrajBankCueValid = false;
             }
 
             _navBall.SetOrientation(up, north, east, nose, right, dorsal);
@@ -981,6 +1180,8 @@ namespace VectorHUD.Widgets
             Frame.SetWingOpen(false);
             _trjGuidActive = true;
             _guidOn = true;
+            _bankCtrl.Reset();
+            SyncBankConfigToSolver();
             _nextTrjGuidTime = 0f;
             RefreshAscButtonVisual();
             RefreshTrjButtonVisual();
@@ -1383,7 +1584,8 @@ namespace VectorHUD.Widgets
 
             public void OnDrag(PointerEventData eventData)
             {
-                float maxPx = 96f * Owner.Frame.Scale;
+                float trackSpan = Mathf.Max(20f, Owner._abortTrackBg.rectTransform.rect.width - Owner._abortThumb.sizeDelta.x - 2f);
+                float maxPx = trackSpan * Owner.Frame.Scale;
                 _ratio = Mathf.Clamp01((eventData.position.x - _startX) / Mathf.Max(20f, maxPx));
                 Owner.OnAbortSlideProgress(_ratio);
             }

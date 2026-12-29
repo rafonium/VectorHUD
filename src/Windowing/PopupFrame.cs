@@ -153,10 +153,25 @@ namespace VectorHUD.Windowing
         public void OnPointerEnter(PointerEventData eventData)
         {
             _pointerInside = true;
-            InputLockManager.SetControlLock(ControlTypes.CAMERACONTROLS | ControlTypes.MAP_UI, _lockId);
+            // Never lock ControlTypes.CAMERACONTROLS in Flight/MapView: stock KSP's
+            // PlanetariumCamera.LateUpdate() skips resetting pivot.rotation while CAMERACONTROLS
+            // is locked (without ControlTypes.All), leaving the Map camera parented to
+            // vessel.mapObject (ScaledMovement) so vessel roll/pitch/yaw rotates the Map View!
+            // Scroll-wheel zoom and part clicks are already blocked natively via uGUI
+            // EventSystem.current.IsPointerOverGameObject().
+            InputLockManager.SetControlLock(ControlTypes.MAP_UI, _lockId);
         }
 
         public void OnPointerExit(PointerEventData eventData) => ClearLock();
+
+        private void Update()
+        {
+            if (_pointerInside && !Input.GetMouseButton(0) &&
+                (RootRect == null || !RectTransformUtility.RectangleContainsScreenPoint(RootRect, Input.mousePosition, null)))
+            {
+                ClearLock();
+            }
+        }
 
         private void OnDisable() => ClearLock();
         private void OnDestroy() => ClearLock();

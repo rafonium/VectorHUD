@@ -8,12 +8,18 @@ using VectorHUD.Rendering;
 
 namespace VectorHUD.Windowing
 {
+    public enum WingDockAxis
+    {
+        Horizontal = 0,
+        Vertical = 1
+    }
+
     /// <summary>
     /// Modular VectorHUD widget container enforcing DESIGN_GUIDE.md invariants:
     /// 1. Dedicated sub-Canvas per widget (Canvas Splitting for zero cross-widget rebuilds).
     /// 2. Zero-Expansion Full-Surface Edit Mode: pure 1px cyan outline, zero text/badge,
     ///    non-interactive interior shield, silky absolute-anchor drag, adaptive corner resize handle.
-    /// 3. Zero-Cursor-Drift horizontal wing host with live dynamic screen-edge auto-flip
+    /// 3. Zero-Cursor-Drift horizontal or vertical wing host with live dynamic screen-edge auto-flip
     ///    and OnWingSideChanged notifications so inner layout & icons adapt dynamically.
     /// 4. Dynamic Collision Push-Aside: when a wing opens into another widget's footprint,
     ///    the blocking sibling glides aside automatically and returns home when the wing closes
@@ -31,13 +37,19 @@ namespace VectorHUD.Windowing
         public bool IsEditMode { get; private set; }
         public bool IsWingOpen { get; private set; }
         public bool IsWingFlippedLeft => _wingFlippedLeft;
+        public bool IsWingFlippedUp => _wingFlippedUp;
+        public WingDockAxis WingAxis { get; private set; } = WingDockAxis.Horizontal;
         public float Scale { get; private set; } = 1f;
         public float CoreWidth { get; private set; }
         public float CoreHeight { get; private set; }
         public float WingWidth { get; private set; }
+        public float WingHeight { get; private set; }
+        public bool WingAlignBottom { get; private set; }
+        public bool WingVerticalAlignRight { get; private set; } = true;
 
         public event Action<WidgetFrame> OnGeometryChanged;
         public event Action<bool> OnWingSideChanged;
+        public event Action<WidgetFrame> OnRightClickInEditMode;
 
         private VectorRectGraphic _coreBg;
         private VectorRectGraphic _wingBg;
@@ -47,6 +59,7 @@ namespace VectorHUD.Windowing
         private RectTransform _resizeRt;
 
         private bool _wingFlippedLeft;
+        private bool _wingFlippedUp;
         private bool _pointerInside;
         private string _lockId;
         private float _boxOpacity = 1f;
@@ -133,6 +146,9 @@ namespace VectorHUD.Windowing
 
         private void Update()
         {
+            if (_pointerInside && !Input.GetMouseButton(0) && !IsScreenPointInside(Input.mousePosition))
+                ClearInputLock();
+
             // Zero-cost steady state; glides smoothly ONLY while push-aside offset is transitioning
             if ((_currentPushOffset - _targetPushOffset).sqrMagnitude > 0.04f)
             {
@@ -165,14 +181,61 @@ namespace VectorHUD.Windowing
             if (anchorRightEdge && Mathf.Abs(width - prevW) > 0.1f)
             {
                 _homePos.x -= (width - prevW) * Scale;
-                ClampHomePosition();
-                ApplyVisualPosition();
             }
+            ClampHomePosition();
+            ApplyVisualPosition();
 
             RefreshDynamicWingSide(false);
             SyncOutlineAndResizeHandle();
             RefreshAllDynamicSides();
             ResolveAllWingCollisions();
+            if (_pointerInside && !IsScreenPointInside(Input.mousePosition))
+                ClearInputLock();
+        }
+
+        /// <summary>
+        /// Configures wing dock axis (Horizontal left/right vs Vertical drop-down/pop-up for H-Slim variants)
+        /// and optional explicit wing height so wings never stretch into empty black space or clip off-screen.
+        /// </summary>
+        public void ConfigureWing(
+            WingDockAxis axis,
+            float wingWidth,
+            float wingHeight = 0f,
+            bool alignBottom = false,
+            bool verticalAlignRight = true)
+        {
+            if (WingRect == null) return;
+            WingAxis = axis;
+            WingWidth = wingWidth;
+            WingHeight = wingHeight;
+            WingAlignBottom = alignBottom;
+            WingVerticalAlignRight = verticalAlignRight;
+
+            ClampHomePosition();
+            ApplyVisualPosition();
+            RefreshDynamicWingSide(true);
+            SyncOutlineAndResizeHandle();
+            RefreshAllDynamicSides();
+            ResolveAllWingCollisions();
+            if (_pointerInside && !IsScreenPointInside(Input.mousePosition))
+                ClearInputLock();
+        }
+
+        public float GetEffectiveWingHeight()
+        {
+            return WingHeight > 0.1f ? WingHeight : CoreHeight;
+        }
+
+        private float GetVerticalWingOffsetX()
+        {
+            float baseOff = WingVerticalAlignRight ? (CoreWidth - WingWidth) : 0f;
+            float wingLeftScreen = _homePos.x + baseOff * Scale;
+            float wingRightScreen = wingLeftScreen + WingWidth * Scale;
+            if (wingLeftScreen < 2f)
+                baseOff += (2f - wingLeftScreen) / Mathf.Max(0.1f, Scale);
+            else if (wingRightScreen > Screen.width - 2f)
+                baseOff -= (wingRightScreen - (Screen.width - 2f)) / Mathf.Max(0.1f, Scale);
+            return Mathf.Round(baseOff);
         }
 
         public void SetWingOpen(bool open)
@@ -187,14 +250,39 @@ namespace VectorHUD.Windowing
         }
 
         /// <summary>
-        /// Evaluates effective horizontal room on BOTH right and left sides — subtracting any
-        /// sibling widgets sitting in the same vertical band that cannot be pushed further off-screen.
-        /// If a right-hand neighbor is pinned against the right edge (no pushable room left),
-        /// this widget automatically behaves as if it were at the far right edge and expands LEFT!
+        /// Evaluates effective room on BOTH opposing sides of the active WingAxis — subtracting any
+        /// sibling widgets sitting in the same band that cannot be pushed further off-screen.
+        /// Auto-flips Left/Right (Horizontal axis) or Down/Up (Vertical axis) with zero cursor drift.
         /// </summary>
         public void RefreshDynamicWingSide(bool forceNotify = false)
         {
             if (WingRect == null) return;
+
+            if (WingAxis == WingDockAxis.Vertical)
+            {
+                float neededV = GetEffectiveWingHeight() * Scale + 6f;
+                float downSlack = ComputeVerticalPushableSlack(true);
+                float upSlack = ComputeVerticalPushableSlack(false);
+
+                bool shouldFlipUp = _wingFlippedUp;
+                if (downSlack >= neededV)
+                    shouldFlipUp = false;
+                else if (upSlack >= neededV)
+                    shouldFlipUp = true;
+                else
+                    shouldFlipUp = upSlack > downSlack;
+
+                bool changedV = shouldFlipUp != _wingFlippedUp;
+                _wingFlippedUp = shouldFlipUp;
+                ApplyWingAnchors(_wingFlippedLeft);
+                if (changedV || forceNotify)
+                {
+                    SyncOutlineAndResizeHandle();
+                    OnWingSideChanged?.Invoke(_wingFlippedUp);
+                }
+                return;
+            }
+
             float needed = WingWidth * Scale + 6f;
 
             float rightSlack = ComputeHorizontalPushableSlack(true);
@@ -215,6 +303,39 @@ namespace VectorHUD.Windowing
                 SyncOutlineAndResizeHandle();
                 OnWingSideChanged?.Invoke(_wingFlippedLeft);
             }
+        }
+
+        private float ComputeVerticalPushableSlack(bool checkDown)
+        {
+            const float pad = 6f;
+            float myXMin = _homePos.x;
+            float myXMax = _homePos.x + CoreWidth * Scale;
+            float myYMin = -_homePos.y;
+            float myYMax = myYMin + CoreHeight * Scale;
+
+            float totalAvail = checkDown ? ((Screen.height - 4f) - myYMax) : (myYMin - 4f);
+            float occupied = 0f;
+
+            for (int i = 0; i < ActiveFrames.Count; i++)
+            {
+                WidgetFrame other = ActiveFrames[i];
+                if (other == null || other == this || !other.gameObject.activeInHierarchy) continue;
+
+                float oxMin = other._homePos.x;
+                float oxMax = oxMin + other.CoreWidth * other.Scale;
+                if (oxMax <= myXMin - 4f || oxMin >= myXMax + 4f) continue;
+
+                float oyMin = -other._homePos.y;
+                float oyMax = oyMin + other.CoreHeight * other.Scale;
+                float oh = other.CoreHeight * other.Scale;
+
+                if (checkDown && oyMax > myYMax + 1f)
+                    occupied += oh + pad;
+                else if (!checkDown && oyMin < myYMin - 1f)
+                    occupied += oh + pad;
+            }
+
+            return totalAvail - occupied;
         }
 
         private float ComputeHorizontalPushableSlack(bool checkRight)
@@ -265,7 +386,52 @@ namespace VectorHUD.Windowing
         {
             _wingFlippedLeft = flipLeft;
             if (WingRect == null) return;
-            if (flipLeft)
+
+            if (WingAxis == WingDockAxis.Vertical)
+            {
+                float h = GetEffectiveWingHeight();
+                float offX = GetVerticalWingOffsetX();
+                if (_wingFlippedUp)
+                {
+                    WingRect.anchorMin = new Vector2(0f, 1f);
+                    WingRect.anchorMax = new Vector2(0f, 1f);
+                    WingRect.pivot = new Vector2(0f, 0f);
+                    WingRect.anchoredPosition = new Vector2(offX, 0f);
+                    WingRect.sizeDelta = new Vector2(WingWidth, h);
+                }
+                else
+                {
+                    WingRect.anchorMin = new Vector2(0f, 0f);
+                    WingRect.anchorMax = new Vector2(0f, 0f);
+                    WingRect.pivot = new Vector2(0f, 1f);
+                    WingRect.anchoredPosition = new Vector2(offX, 0f);
+                    WingRect.sizeDelta = new Vector2(WingWidth, h);
+                }
+                return;
+            }
+
+            bool explicitH = WingHeight > 0.1f && Mathf.Abs(WingHeight - CoreHeight) > 0.5f;
+            if (explicitH)
+            {
+                float yAnchor = WingAlignBottom ? 0f : 1f;
+                if (flipLeft)
+                {
+                    WingRect.anchorMin = new Vector2(0f, yAnchor);
+                    WingRect.anchorMax = new Vector2(0f, yAnchor);
+                    WingRect.pivot = new Vector2(1f, yAnchor);
+                    WingRect.anchoredPosition = Vector2.zero;
+                    WingRect.sizeDelta = new Vector2(WingWidth, WingHeight);
+                }
+                else
+                {
+                    WingRect.anchorMin = new Vector2(1f, yAnchor);
+                    WingRect.anchorMax = new Vector2(1f, yAnchor);
+                    WingRect.pivot = new Vector2(0f, yAnchor);
+                    WingRect.anchoredPosition = Vector2.zero;
+                    WingRect.sizeDelta = new Vector2(WingWidth, WingHeight);
+                }
+            }
+            else if (flipLeft)
             {
                 WingRect.anchorMin = new Vector2(0f, 0f);
                 WingRect.anchorMax = new Vector2(0f, 1f);
@@ -313,6 +479,8 @@ namespace VectorHUD.Windowing
                 RefreshScaledVectorGraphics();
             RefreshAllDynamicSides();
             ResolveAllWingCollisions();
+            if (_pointerInside && !IsScreenPointInside(Input.mousePosition))
+                ClearInputLock();
         }
 
         public void WriteLayout(WidgetLayoutEntry entry, float masterScale = 1f)
@@ -329,25 +497,59 @@ namespace VectorHUD.Windowing
         public void SyncOutlineAndResizeHandle()
         {
             bool wingVis = WingRect != null && IsWingOpen;
+            bool isVertWing = WingAxis == WingDockAxis.Vertical;
+            bool fullHeightMatch = WingHeight <= 0.1f || Mathf.Abs(WingHeight - CoreHeight) <= 0.5f;
+            bool fullWidthMatch = Mathf.Abs(WingWidth - CoreWidth) <= 0.5f;
 
             if (IsEditMode)
             {
                 _coreBg.BorderColor = VectorResources.Accent;
-                _coreBg.BorderRight = !(wingVis && !_wingFlippedLeft);
-                _coreBg.BorderLeft = !(wingVis && _wingFlippedLeft);
+                if (!isVertWing)
+                {
+                    _coreBg.BorderTop = true;
+                    _coreBg.BorderBottom = true;
+                    _coreBg.BorderRight = !(wingVis && !_wingFlippedLeft && fullHeightMatch);
+                    _coreBg.BorderLeft = !(wingVis && _wingFlippedLeft && fullHeightMatch);
+                }
+                else
+                {
+                    _coreBg.BorderLeft = true;
+                    _coreBg.BorderRight = true;
+                    _coreBg.BorderBottom = !(wingVis && !_wingFlippedUp && fullWidthMatch);
+                    _coreBg.BorderTop = !(wingVis && _wingFlippedUp && fullWidthMatch);
+                }
                 _coreBg.SetVerticesDirty();
 
                 if (_wingBg != null)
                 {
                     _wingBg.BorderColor = VectorResources.Accent;
-                    _wingBg.BorderLeft = _wingFlippedLeft;
-                    _wingBg.BorderRight = !_wingFlippedLeft;
+                    if (!isVertWing)
+                    {
+                        _wingBg.BorderTop = true;
+                        _wingBg.BorderBottom = true;
+                        _wingBg.BorderLeft = _wingFlippedLeft;
+                        _wingBg.BorderRight = !_wingFlippedLeft;
+                    }
+                    else
+                    {
+                        _wingBg.BorderLeft = true;
+                        _wingBg.BorderRight = true;
+                        _wingBg.BorderTop = _wingFlippedUp;
+                        _wingBg.BorderBottom = !_wingFlippedUp;
+                    }
                     _wingBg.SetVerticesDirty();
                 }
 
-                Transform host = (wingVis && !_wingFlippedLeft && _wingShield != null)
-                    ? _wingShield.transform
-                    : _coreShield.transform;
+                bool moveHandleToWing = false;
+                if (wingVis && _wingShield != null)
+                {
+                    if (!isVertWing && !_wingFlippedLeft && (fullHeightMatch || WingAlignBottom))
+                        moveHandleToWing = true;
+                    else if (isVertWing && !_wingFlippedUp && (fullWidthMatch || WingVerticalAlignRight))
+                        moveHandleToWing = true;
+                }
+
+                Transform host = moveHandleToWing ? _wingShield.transform : _coreShield.transform;
                 if (_resizeRt.parent != host)
                 {
                     _resizeRt.SetParent(host, false);
@@ -360,6 +562,8 @@ namespace VectorHUD.Windowing
             {
                 Color border = ComputeBoxBorderColor();
                 _coreBg.BorderColor = border;
+                _coreBg.BorderTop = true;
+                _coreBg.BorderBottom = true;
                 _coreBg.BorderLeft = true;
                 _coreBg.BorderRight = true;
                 _coreBg.SetVerticesDirty();
@@ -367,8 +571,20 @@ namespace VectorHUD.Windowing
                 if (_wingBg != null)
                 {
                     _wingBg.BorderColor = border;
-                    _wingBg.BorderLeft = _wingFlippedLeft;
-                    _wingBg.BorderRight = !_wingFlippedLeft;
+                    if (!isVertWing)
+                    {
+                        _wingBg.BorderTop = true;
+                        _wingBg.BorderBottom = true;
+                        _wingBg.BorderLeft = _wingFlippedLeft;
+                        _wingBg.BorderRight = !_wingFlippedLeft;
+                    }
+                    else
+                    {
+                        _wingBg.BorderLeft = true;
+                        _wingBg.BorderRight = true;
+                        _wingBg.BorderTop = _wingFlippedUp;
+                        _wingBg.BorderBottom = !_wingFlippedUp;
+                    }
                     _wingBg.SetVerticesDirty();
                 }
             }
@@ -466,6 +682,14 @@ namespace VectorHUD.Windowing
             _homePos = pos;
             _currentPushOffset = Vector2.zero;
             _targetPushOffset = Vector2.zero;
+            // Clamp core within screen before evaluating dynamic wing flip so dragging an open-wing
+            // widget toward any edge flips the wing smoothly instead of blocking near that edge.
+            float coreMaxX = Mathf.Max(0f, Screen.width - CoreWidth * Scale);
+            float coreMaxY = Mathf.Max(0f, Screen.height - CoreHeight * Scale);
+            _homePos = new Vector2(
+                Mathf.Round(Mathf.Clamp(_homePos.x, 0f, coreMaxX)),
+                -Mathf.Round(Mathf.Clamp(-_homePos.y, 0f, coreMaxY)));
+            RefreshDynamicWingSide(false);
             ClampHomePosition();
             ApplyVisualPosition();
             RefreshAllDynamicSides();
@@ -508,52 +732,104 @@ namespace VectorHUD.Windowing
 
         internal float TotalVisibleWidth()
         {
-            return CoreWidth + ((WingRect != null && IsWingOpen) ? WingWidth : 0f);
+            if (WingRect != null && IsWingOpen)
+            {
+                if (WingAxis == WingDockAxis.Horizontal)
+                    return CoreWidth + WingWidth;
+                return Mathf.Max(CoreWidth, WingWidth);
+            }
+            return CoreWidth;
+        }
+
+        private void GetBoundsClamp(out float minX, out float maxX, out float minTopY, out float maxTopY)
+        {
+            bool wingVis = WingRect != null && IsWingOpen;
+            minX = 0f;
+            maxX = Screen.width - CoreWidth * Scale;
+            minTopY = 0f;
+            maxTopY = Screen.height - CoreHeight * Scale;
+
+            if (wingVis)
+            {
+                float effWingH = GetEffectiveWingHeight();
+                if (WingAxis == WingDockAxis.Horizontal)
+                {
+                    if (_wingFlippedLeft) minX = WingWidth * Scale;
+                    else maxX = Screen.width - (CoreWidth + WingWidth) * Scale;
+
+                    if (effWingH > CoreHeight)
+                    {
+                        float extra = (effWingH - CoreHeight) * Scale;
+                        if (WingAlignBottom) minTopY = extra;
+                        else maxTopY = Screen.height - effWingH * Scale;
+                    }
+                }
+                else
+                {
+                    if (_wingFlippedUp) minTopY = effWingH * Scale;
+                    else maxTopY = Screen.height - (CoreHeight + effWingH) * Scale;
+                }
+            }
+
+            if (maxX < minX) maxX = minX;
+            if (maxTopY < minTopY) maxTopY = minTopY;
         }
 
         private void ClampHomePosition()
         {
-            float visH = CoreHeight * Scale;
-            float minX = (WingRect != null && IsWingOpen && _wingFlippedLeft) ? WingWidth * Scale : 0f;
-            float maxX = Mathf.Max(minX, Screen.width - (CoreWidth + (WingRect != null && IsWingOpen && !_wingFlippedLeft ? WingWidth : 0f)) * Scale);
-            float maxY = Mathf.Max(0f, Screen.height - visH);
-
+            GetBoundsClamp(out float minX, out float maxX, out float minTopY, out float maxTopY);
             float x = Mathf.Clamp(_homePos.x, minX, maxX);
-            float topY = Mathf.Clamp(-_homePos.y, 0f, maxY);
+            float topY = Mathf.Clamp(-_homePos.y, minTopY, maxTopY);
             _homePos = new Vector2(Mathf.Round(x), -Mathf.Round(topY));
         }
 
         private void ApplyVisualPosition()
         {
             Vector2 p = _homePos + _currentPushOffset;
-            float visH = CoreHeight * Scale;
-            float minX = (WingRect != null && IsWingOpen && _wingFlippedLeft) ? WingWidth * Scale : 0f;
-            float maxX = Mathf.Max(minX, Screen.width - (CoreWidth + (WingRect != null && IsWingOpen && !_wingFlippedLeft ? WingWidth : 0f)) * Scale);
-            float maxY = Mathf.Max(0f, Screen.height - visH);
-
+            GetBoundsClamp(out float minX, out float maxX, out float minTopY, out float maxTopY);
             float x = Mathf.Clamp(p.x, minX, maxX);
-            float topY = Mathf.Clamp(-p.y, 0f, maxY);
+            float topY = Mathf.Clamp(-p.y, minTopY, maxTopY);
             RootRect.anchoredPosition = new Vector2(Mathf.Round(x), -Mathf.Round(topY));
+            if (WingRect != null && WingAxis == WingDockAxis.Vertical)
+                ApplyWingAnchors(_wingFlippedLeft);
         }
 
         private Rect GetFootprintRect(Vector2 anchorPos, bool includeWing)
         {
             float xMin = anchorPos.x;
             float xMax = anchorPos.x + CoreWidth * Scale;
-            if (includeWing && WingRect != null && IsWingOpen)
-            {
-                if (_wingFlippedLeft) xMin -= WingWidth * Scale;
-                else xMax += WingWidth * Scale;
-            }
             float yMin = -anchorPos.y;
             float yMax = yMin + CoreHeight * Scale;
+
+            if (includeWing && WingRect != null && IsWingOpen)
+            {
+                Rect wr = GetWingOnlyRect(anchorPos);
+                xMin = Mathf.Min(xMin, wr.xMin);
+                xMax = Mathf.Max(xMax, wr.xMax);
+                yMin = Mathf.Min(yMin, wr.yMin);
+                yMax = Mathf.Max(yMax, wr.yMax);
+            }
             return Rect.MinMaxRect(xMin, yMin, xMax, yMax);
         }
 
         private Rect GetWingOnlyRect(Vector2 anchorPos)
         {
+            float effH = GetEffectiveWingHeight() * Scale;
+            if (WingAxis == WingDockAxis.Vertical)
+            {
+                float wxMin = anchorPos.x + GetVerticalWingOffsetX() * Scale;
+                float wxMax = wxMin + WingWidth * Scale;
+                if (_wingFlippedUp)
+                    return Rect.MinMaxRect(wxMin, -anchorPos.y - effH, wxMax, -anchorPos.y);
+                float coreBot = -anchorPos.y + CoreHeight * Scale;
+                return Rect.MinMaxRect(wxMin, coreBot, wxMax, coreBot + effH);
+            }
+
             float yMin = -anchorPos.y;
-            float yMax = yMin + CoreHeight * Scale;
+            if (WingAlignBottom && WingHeight > 0.1f)
+                yMin += (CoreHeight - WingHeight) * Scale;
+            float yMax = yMin + effH;
+
             if (_wingFlippedLeft)
                 return Rect.MinMaxRect(anchorPos.x - WingWidth * Scale, yMin, anchorPos.x, yMax);
             return Rect.MinMaxRect(anchorPos.x + CoreWidth * Scale, yMin, anchorPos.x + (CoreWidth + WingWidth) * Scale, yMax);
@@ -608,7 +884,28 @@ namespace VectorHUD.Windowing
                         float dx = 0f;
                         float dyTop = 0f;
 
-                        if (!expandedLeft)
+                        if (exp.WingAxis == WingDockAxis.Vertical)
+                        {
+                            if (!exp._wingFlippedUp)
+                            {
+                                float neededY = wingRect.yMax + pad;
+                                float shiftD = neededY - otherRect.yMin;
+                                if (otherRect.yMax + shiftD <= Screen.height - 4f)
+                                    dyTop = shiftD;
+                                else
+                                    dx = ComputeHorizontalEscape(wingRect, otherRect, otherW, pad);
+                            }
+                            else
+                            {
+                                float neededBot = wingRect.yMin - pad;
+                                float shiftU = neededBot - otherRect.yMax;
+                                if (otherRect.yMin + shiftU >= 4f)
+                                    dyTop = shiftU;
+                                else
+                                    dx = ComputeHorizontalEscape(wingRect, otherRect, otherW, pad);
+                            }
+                        }
+                        else if (!expandedLeft)
                         {
                             // Try shifting right past the right-expanding wing
                             float neededX = wingRect.xMax + pad;
@@ -655,15 +952,44 @@ namespace VectorHUD.Windowing
             return 0f;
         }
 
+        private static float ComputeHorizontalEscape(Rect blocker, Rect subject, float subjectW, float pad)
+        {
+            float leftX = blocker.xMin - pad - subjectW;
+            float rightX = blocker.xMax + pad;
+            bool inRightHalf = subject.center.x >= Screen.width * 0.5f;
+
+            if (inRightHalf && leftX >= 4f) return leftX - subject.xMin;
+            if (!inRightHalf && rightX + subjectW <= Screen.width - 4f) return rightX - subject.xMin;
+            if (leftX >= 4f) return leftX - subject.xMin;
+            if (rightX + subjectW <= Screen.width - 4f) return rightX - subject.xMin;
+            return 0f;
+        }
+
         public void OnPointerEnter(PointerEventData eventData)
         {
             _pointerInside = true;
-            InputLockManager.SetControlLock(ControlTypes.CAMERACONTROLS | ControlTypes.MAP_UI, _lockId);
+            // Never lock ControlTypes.CAMERACONTROLS in Flight/MapView: stock KSP's
+            // PlanetariumCamera.LateUpdate() skips resetting pivot.rotation while CAMERACONTROLS
+            // is locked (without ControlTypes.All), leaving the Map camera parented to
+            // vessel.mapObject (ScaledMovement) so vessel roll/pitch/yaw rotates the Map View!
+            // Scroll-wheel zoom and part clicks are already blocked natively via uGUI
+            // EventSystem.current.IsPointerOverGameObject().
+            InputLockManager.SetControlLock(ControlTypes.MAP_UI, _lockId);
         }
 
         public void OnPointerExit(PointerEventData eventData)
         {
             ClearInputLock();
+        }
+
+        private bool IsScreenPointInside(Vector2 screenPos)
+        {
+            if (RootRect != null && RectTransformUtility.RectangleContainsScreenPoint(RootRect, screenPos, null))
+                return true;
+            if (WingRect != null && IsWingOpen && WingRect.gameObject.activeInHierarchy &&
+                RectTransformUtility.RectangleContainsScreenPoint(WingRect, screenPos, null))
+                return true;
+            return false;
         }
 
         private void ClearInputLock()
@@ -675,7 +1001,7 @@ namespace VectorHUD.Windowing
             }
         }
 
-        private sealed class SurfaceDragProxy : MonoBehaviour, IBeginDragHandler, IDragHandler, IScrollHandler
+        private sealed class SurfaceDragProxy : MonoBehaviour, IBeginDragHandler, IDragHandler, IScrollHandler, IPointerClickHandler
         {
             public WidgetFrame Owner;
             private Vector2 _startPointer;
@@ -683,6 +1009,7 @@ namespace VectorHUD.Windowing
 
             public void OnBeginDrag(PointerEventData eventData)
             {
+                if (eventData.button != PointerEventData.InputButton.Left) return;
                 _startPointer = eventData.position;
                 _startHomePos = Owner._homePos;
                 Owner.transform.SetAsLastSibling();
@@ -690,8 +1017,15 @@ namespace VectorHUD.Windowing
 
             public void OnDrag(PointerEventData eventData)
             {
+                if (eventData.button != PointerEventData.InputButton.Left) return;
                 Vector2 rawTarget = _startHomePos + (eventData.position - _startPointer);
                 Owner.DragTo(rawTarget);
+            }
+
+            public void OnPointerClick(PointerEventData eventData)
+            {
+                if (eventData.button == PointerEventData.InputButton.Right && Owner != null && Owner.IsEditMode)
+                    Owner.OnRightClickInEditMode?.Invoke(Owner);
             }
 
             public void OnScroll(PointerEventData eventData)

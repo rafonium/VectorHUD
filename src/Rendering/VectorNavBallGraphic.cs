@@ -43,6 +43,9 @@ namespace VectorHUD.Rendering
         public NavMarkerData PlanGhost;
         public NavMarkerData TrajPlanned;
         public NavMarkerData TrajCorrected;
+        public bool TrajBankCueValid;
+        public Vector3 TrajBankDorsalDir;
+        public bool TrajBankReversing;
 
         private const int CircleSegs = 96;
         private const int HorizonSteps = 64;
@@ -132,6 +135,23 @@ namespace VectorHUD.Rendering
 
             // 6. Crisp 3-Band AA Outer Bezel Ring (transparent-box safe: zero opaque collar ring!)
             VectorAA.AddCircleOutline(vh, center, radius, CircleSegs, 1.5f, bezelCol, aa);
+
+            // Optional S-Turn Roll Reversal bezel bank-target chevron (12 o'clock = aligned with target roll!)
+            if (TrajBankCueValid)
+            {
+                float bx = Vector3.Dot(TrajBankDorsalDir, Right);
+                float by = Vector3.Dot(TrajBankDorsalDir, Dorsal);
+                float bMag = Mathf.Sqrt(bx * bx + by * by);
+                if (bMag > 0.05f)
+                {
+                    Vector2 dir = new Vector2(bx / bMag, by / bMag);
+                    Vector2 tan = new Vector2(-dir.y, dir.x);
+                    Vector2 tip = center + dir * (radius - 6.5f);
+                    Vector2 bL = center + dir * (radius - 0.8f) - tan * 4.2f;
+                    Vector2 bR = center + dir * (radius - 0.8f) + tan * 4.2f;
+                    VectorAA.AddTriangleFilled(vh, tip, bL, bR, TrajBankReversing ? VectorResources.Amber : VectorResources.Ok, aa);
+                }
+            }
 
             // 7. AA Attitude Vector Markers (cleanly bounded inside NavBall rim!)
             if (Prograde.Valid)   DrawMarker(vh, center, radius, Prograde.WorldDir,   0, VectorResources.Ok, false, aa);

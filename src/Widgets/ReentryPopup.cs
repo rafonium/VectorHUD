@@ -14,29 +14,34 @@ namespace VectorHUD.Widgets
 {
     /// <summary>
     /// Native Fixed-Height Header-Draggable REENTRY & TRAJECTORIES Popup (388x224, exact sibling of LaunchGuidancePopup):
-    /// - 4 tabs: IMPACT | DESCENT (with interactive VectorDescentCurveGraphic!) | TARGET (with PICK ON MAP & auto LaunchSites!) | CFG.
-    /// - Footer includes 1-click TRJ GUID auto-tracking toggle (feeds CorrectedDir into SmartASS via NavControlWidget).
+    /// - 5 tabs: IMP | DSC (interactive VectorDescentCurveGraphic) | GUID (Roll Reversal S-Turn + live VectorBankCorridorGraphic)
+    ///   | TGT (PICK ON MAP & auto LaunchSites) | CFG.
+    /// - Footer includes 1-click TRJ GUID auto-tracking toggle (feeds Direct or Stability-Axis Banked attitude into SmartASS & StarshipFlaps).
     /// - Zero spin arrows, zero filler copy, zero layout drift, 0 B/frame steady-state text updates via ZeroAllocFormatter.
     /// </summary>
     public sealed class ReentryPopup
     {
         private readonly TrajectoriesBridge _trj;
         private readonly FarBridge _far;
+        private readonly VectorHudSettings _cfg;
         private readonly PopupFrame _popup;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(64);
 
         private Func<bool> _getTrjGuidActive;
         private Func<bool> _getCanTrjGuid;
         private Action _onToggleTrjGuid;
+        private Func<ReentryBankController> _getBankCtrl;
+        private Action _onBankConfigChanged;
+        private Action _onManualFlip;
 
         public bool IsOpen => _popup.IsOpen;
         public bool IsPickingOnMap => _pickingOnMap;
         public event Action OnVisibilityChanged;
 
-        // Header
-        private readonly VectorRectGraphic[] _tabBgs = new VectorRectGraphic[4];
-        private readonly TextMeshProUGUI[] _tabLbls = new TextMeshProUGUI[4];
-        private readonly GameObject[] _panes = new GameObject[4];
+        // Header (5 tabs: IMP | DSC | GUID | TGT | CFG)
+        private readonly VectorRectGraphic[] _tabBgs = new VectorRectGraphic[5];
+        private readonly TextMeshProUGUI[] _tabLbls = new TextMeshProUGUI[5];
+        private readonly GameObject[] _panes = new GameObject[5];
         private VectorRectGraphic _hdrMapBg, _hdrFltBg;
         private TextMeshProUGUI _hdrMapLbl, _hdrFltLbl;
         private int _activeTab;
@@ -60,7 +65,14 @@ namespace VectorHUD.Widgets
         private readonly VectorRectGraphic[] _bandGradeBgs = new VectorRectGraphic[4];
         private readonly TextMeshProUGUI[] _bandGradeLbls = new TextMeshProUGUI[4];
 
-        // TAB 2: TARGET (PICK ON MAP + Auto LaunchSite/Runway Presets + Manual Coords)
+        // TAB 2: GUID (Roll Reversal / Bank-Angle S-Turn Guidance)
+        private VectorRectGraphic _modeDirBg, _modeSTurnBg, _guidPhaseBg, _liftPolBg, _flipBg;
+        private TextMeshProUGUI _modeDirLbl, _modeSTurnLbl, _guidPhaseLbl, _liftPolLbl, _flipLbl;
+        private VectorBankCorridorGraphic _bankGauge;
+        private TextMeshProUGUI _gaugeBankLbl, _gaugeCorrLbl, _guidErrLbl;
+        private TMP_InputField _inpMaxBank, _inpCorr, _inpRollRate, _inpCutMach, _inpFixBank;
+
+        // TAB 3: TARGET (PICK ON MAP + Auto LaunchSite/Runway Presets + Manual Coords)
         private TextMeshProUGUI _t2BodyLbl, _t2CoordLbl, _t2ErrLbl;
         private VectorRectGraphic _pickMapBg, _siteApplyBg;
         private TextMeshProUGUI _pickMapLbl, _siteApplyLbl;
@@ -86,10 +98,11 @@ namespace VectorHUD.Widgets
 
         private float _nextPoll;
 
-        public ReentryPopup(Transform canvasRoot, TrajectoriesBridge trj, FarBridge far)
+        public ReentryPopup(Transform canvasRoot, TrajectoriesBridge trj, FarBridge far, VectorHudSettings cfg)
         {
             _trj = trj;
             _far = far;
+            _cfg = cfg;
             _popup = PopupFrame.Create("ReentryTrajectories", canvasRoot, 388f, 224f, 24f, 26f);
             _popup.OnClosed += () =>
             {
@@ -103,11 +116,20 @@ namespace VectorHUD.Widgets
             SwitchTab(0);
         }
 
-        public void BindTrjGuidance(Func<bool> isActive, Func<bool> canUse, Action onToggle)
+        public void BindTrjGuidance(
+            Func<bool> isActive,
+            Func<bool> canUse,
+            Action onToggle,
+            Func<ReentryBankController> getBankCtrl = null,
+            Action onBankConfigChanged = null,
+            Action onManualFlip = null)
         {
             _getTrjGuidActive = isActive;
             _getCanTrjGuid = canUse;
             _onToggleTrjGuid = onToggle;
+            _getBankCtrl = getBankCtrl;
+            _onBankConfigChanged = onBankConfigChanged;
+            _onManualFlip = onManualFlip;
             RefreshGuidFooterButton();
         }
 
@@ -187,18 +209,18 @@ namespace VectorHUD.Widgets
         {
             Transform h = _popup.HeaderRect;
 
-            var title = VectorResources.CreateText("Title", h, "REENTRY", 8.6f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(title.rectTransform, 7f, 5f, 56f, 14f);
+            var title = VectorResources.CreateText("Title", h, "REENTRY", 8.4f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(title.rectTransform, 7f, 5f, 48f, 14f);
 
-            string[] tabs = { "IMPACT", "DESCENT", "TARGET", "CFG" };
-            float[] widths = { 45f, 52f, 46f, 32f };
-            float tx = 65f;
-            for (int i = 0; i < 4; i++)
+            string[] tabs = { "IMP", "DSC", "GUID", "TGT", "CFG" };
+            float[] widths = { 34f, 34f, 38f, 34f, 32f };
+            float tx = 58f;
+            for (int i = 0; i < 5; i++)
             {
                 int idx = i;
-                VectorResources.CreateButton("RT_" + i, h, tabs[i], 7.3f, () => SwitchTab(idx), out _tabBgs[i], out _tabLbls[i]);
+                VectorResources.CreateButton("RT_" + i, h, tabs[i], 7.2f, () => SwitchTab(idx), out _tabBgs[i], out _tabLbls[i]);
                 VectorResources.SetTopLeft(_tabBgs[i].rectTransform, tx, 4f, widths[i], 16f);
-                tx += widths[i] + 3f;
+                tx += widths[i] + 2f;
             }
 
             VectorResources.CreateButton("HdrMap", h, "MAP", 7.2f, () =>
@@ -207,21 +229,21 @@ namespace VectorHUD.Widgets
                 SyncFromBridge(FlightGlobals.ActiveVessel, true);
                 OnVisibilityChanged?.Invoke();
             }, out _hdrMapBg, out _hdrMapLbl);
-            VectorResources.SetTopLeft(_hdrMapBg.rectTransform, 276f, 4f, 40f, 16f);
+            VectorResources.SetTopLeft(_hdrMapBg.rectTransform, 278f, 4f, 39f, 16f);
 
             VectorResources.CreateButton("HdrFlt", h, "FLT", 7.2f, () =>
             {
                 _trj.DisplayInFlight = !_trj.DisplayInFlight;
                 SyncFromBridge(FlightGlobals.ActiveVessel, true);
             }, out _hdrFltBg, out _hdrFltLbl);
-            VectorResources.SetTopLeft(_hdrFltBg.rectTransform, 319f, 4f, 40f, 16f);
+            VectorResources.SetTopLeft(_hdrFltBg.rectTransform, 320f, 4f, 38f, 16f);
         }
 
         private void BuildBody()
         {
             VectorResources.Stretch(_popup.BodyRect, 6f, 29f, 6f, 31f);
 
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 5; i++)
             {
                 _panes[i] = VectorResources.CreateUIObject("Pane_" + i, _popup.BodyRect);
                 VectorResources.Stretch(_panes[i].GetComponent<RectTransform>());
@@ -229,8 +251,9 @@ namespace VectorHUD.Widgets
 
             BuildImpactPane(_panes[0].transform);
             BuildDescentPane(_panes[1].transform);
-            BuildTargetPane(_panes[2].transform);
-            BuildCfgPane(_panes[3].transform);
+            BuildGuidPane(_panes[2].transform);
+            BuildTargetPane(_panes[3].transform);
+            BuildCfgPane(_panes[4].transform);
         }
 
         private void BuildFooter()
@@ -454,7 +477,132 @@ namespace VectorHUD.Widgets
             SyncDescentInputs(true);
         }
 
-        // ==================== TAB 2: TARGET (PICK MAP + Auto Sites + Manual) ====================
+        // ==================== TAB 2: GUID (Roll Reversal / Bank-Angle S-Turn) ====================
+        private void BuildGuidPane(Transform p)
+        {
+            // Row 1 (y=0..20): Mode toggle + Live phase badge + Lift polarity + Manual FLIP
+            VectorResources.CreateButton("ModeDir", p, "DIRECT", 7.3f, () => SetReentryMode(ReentryGuidMode.Direct), out _modeDirBg, out _modeDirLbl);
+            VectorResources.SetTopLeft(_modeDirBg.rectTransform, 0f, 0f, 56f, 20f);
+
+            VectorResources.CreateButton("ModeSTurn", p, "S-TURN", 7.3f, () => SetReentryMode(ReentryGuidMode.BankSTurn), out _modeSTurnBg, out _modeSTurnLbl);
+            VectorResources.SetTopLeft(_modeSTurnBg.rectTransform, 58f, 0f, 58f, 20f);
+
+            _guidPhaseBg = VectorResources.CreatePanel("GPhaseBg", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            VectorResources.SetTopLeft(_guidPhaseBg.rectTransform, 120f, 0f, 128f, 20f);
+            _guidPhaseLbl = VectorResources.CreateText("GPhaseL", _guidPhaseBg.transform, "DIRECT MODE", 7.3f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold, true);
+            VectorResources.Stretch(_guidPhaseLbl.rectTransform, 3f, 0f, 3f, 0f);
+
+            VectorResources.CreateButton("LiftPol", p, "LIFT NML", 7.0f, () =>
+            {
+                _cfg.ReentryInvertLift = !_cfg.ReentryInvertLift;
+                NotifyBankConfigChanged();
+                SyncGuidTab(true);
+            }, out _liftPolBg, out _liftPolLbl);
+            VectorResources.SetTopLeft(_liftPolBg.rectTransform, 252f, 0f, 66f, 20f);
+
+            VectorResources.CreateButton("FlipBtn", p, "FLIP", 7.5f, () =>
+            {
+                if (_cfg.ReentryMode == ReentryGuidMode.BankSTurn)
+                {
+                    _onManualFlip?.Invoke();
+                    SyncGuidTab(false);
+                }
+            }, out _flipBg, out _flipLbl);
+            VectorResources.SetTopLeft(_flipBg.rectTransform, 322f, 0f, 54f, 20f);
+
+            // Row 2 (y=24..68): Pure-vector dual-lane Bank Angle & Crossrange Corridor gauge
+            var gaugeGo = VectorResources.CreateUIObject("BankCorridorGauge", p);
+            VectorResources.SetTopLeft(gaugeGo.GetComponent<RectTransform>(), 0f, 24f, 376f, 44f);
+            _bankGauge = gaugeGo.AddComponent<VectorBankCorridorGraphic>();
+            _bankGauge.raycastTarget = false;
+
+            var bTag = VectorResources.CreateText("BTag", gaugeGo.transform, "BANK", 6.2f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(bTag.rectTransform, 6f, 1f, 40f, 10f);
+            _gaugeBankLbl = VectorResources.CreateText("GBank", gaugeGo.transform, "CMD 0° · ACT 0°", 6.4f, VectorResources.Fg2, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_gaugeBankLbl.rectTransform, 146f, 1f, 224f, 10f);
+
+            var cTag = VectorResources.CreateText("CTag", gaugeGo.transform, "CORR", 6.2f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(cTag.rectTransform, 6f, 23f, 40f, 10f);
+            _gaugeCorrLbl = VectorResources.CreateText("GCorr", gaugeGo.transform, "AZM 0.0° / ±8.0°", 6.4f, VectorResources.Fg2, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_gaugeCorrLbl.rectTransform, 146f, 23f, 224f, 10f);
+
+            // Row 3 (y=72..92): 1-click Vehicle Presets (SHUTTLE / STARSHIP / CAPSULE)
+            var preL = VectorResources.CreateText("PreL", p, "PRESET", 7.0f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(preL.rectTransform, 0f, 75f, 46f, 14f);
+
+            VectorResources.CreateButton("PreShuttle", p, "SHUTTLE", 7.4f, () => ApplyBankPreset(80f, 8.0f, 8.0f, 2.0f, 45f, false), out var psBg, out var psL);
+            VectorResources.SetButtonStyle(psBg, psL, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
+            VectorResources.SetTopLeft(psBg.rectTransform, 48f, 72f, 106f, 20f);
+
+            VectorResources.CreateButton("PreStarship", p, "STARSHIP", 7.4f, () => ApplyBankPreset(50f, 6.0f, 6.0f, 1.5f, 35f, false), out var pstBg, out var pstL);
+            VectorResources.SetButtonStyle(pstBg, pstL, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
+            VectorResources.SetTopLeft(pstBg.rectTransform, 158f, 72f, 106f, 20f);
+
+            VectorResources.CreateButton("PreCapsule", p, "CAPSULE", 7.4f, () => ApplyBankPreset(165f, 5.0f, 12.0f, 2.5f, 60f, false), out var pcBg, out var pcL);
+            VectorResources.SetButtonStyle(pcBg, pcL, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
+            VectorResources.SetTopLeft(pcBg.rectTransform, 268f, 72f, 108f, 20f);
+
+            // Row 4 (y=97..162): Direct Parameter Well (5 inputs + live DR/CR solver readout)
+            var paramWell = VectorResources.CreatePanel("GuidParams", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            VectorResources.SetTopLeft(paramWell.rectTransform, 0f, 97f, 376f, 65f);
+
+            _inpMaxBank  = BuildGuidParam(paramWell.transform, "MAX°",  6f,   8f, 34f, 50f, v => { _cfg.ReentryMaxBankDeg = Mathf.Clamp(v, 15f, 175f); _cfg.ReentryFixedBankDeg = Mathf.Min(_cfg.ReentryFixedBankDeg, _cfg.ReentryMaxBankDeg); });
+            _inpCorr     = BuildGuidParam(paramWell.transform, "CORR°", 100f, 8f, 38f, 50f, v => { _cfg.ReentryCorridorDeg = Mathf.Clamp(v, 1f, 25f); });
+            _inpRollRate = BuildGuidParam(paramWell.transform, "RATE",  198f, 8f, 34f, 50f, v => { _cfg.ReentryRollRateDegSec = Mathf.Clamp(v, 2f, 30f); });
+            _inpCutMach  = BuildGuidParam(paramWell.transform, "CUT M", 290f, 8f, 34f, 46f, v => { _cfg.ReentryCutoffMach = Mathf.Clamp(v, 0.3f, 6.0f); });
+            _inpFixBank  = BuildGuidParam(paramWell.transform, "FIX°",  6f,  36f, 34f, 50f, v => { _cfg.ReentryFixedBankDeg = Mathf.Clamp(v, 0f, _cfg.ReentryMaxBankDeg); });
+
+            _guidErrLbl = VectorResources.CreateText("GuidErr", paramWell.transform, "DR -- · CR --", 7.6f, VectorResources.Fg2, TextAlignmentOptions.Right, FontStyles.Bold, true);
+            VectorResources.SetTopLeft(_guidErrLbl.rectTransform, 98f, 38f, 272f, 17f);
+        }
+
+        private TMP_InputField BuildGuidParam(Transform parent, string label, float x, float y, float lblW, float inpW, Action<float> onApply)
+        {
+            var l = VectorResources.CreateText("GL_" + label, parent, label, 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(l.rectTransform, x, y + 2f, lblW, 18f);
+
+            var inp = VectorResources.CreateInputField("GI_" + label, parent, "0", "0", 8.0f, TMP_InputField.ContentType.Standard, TextAlignmentOptions.Center);
+            VectorResources.SetTopLeft(inp.GetComponent<RectTransform>(), x + lblW, y, inpW, 21f);
+            inp.onEndEdit.AddListener(txt =>
+            {
+                string clean = (txt ?? string.Empty).Replace("°", "").Replace(',', '.').Trim();
+                if (float.TryParse(clean, NumberStyles.Float, CultureInfo.InvariantCulture, out float val))
+                {
+                    onApply(val);
+                    NotifyBankConfigChanged();
+                }
+                SyncGuidTab(true);
+            });
+            return inp;
+        }
+
+        private void SetReentryMode(ReentryGuidMode mode)
+        {
+            _cfg.ReentryMode = mode;
+            NotifyBankConfigChanged();
+            SyncGuidTab(true);
+        }
+
+        private void ApplyBankPreset(float maxBank, float corrDeg, float rollRate, float cutMach, float fixBank, bool invertLift)
+        {
+            _cfg.ReentryMode = ReentryGuidMode.BankSTurn;
+            _cfg.ReentryMaxBankDeg = maxBank;
+            _cfg.ReentryCorridorDeg = corrDeg;
+            _cfg.ReentryRollRateDegSec = rollRate;
+            _cfg.ReentryCutoffMach = cutMach;
+            _cfg.ReentryFixedBankDeg = fixBank;
+            _cfg.ReentryInvertLift = invertLift;
+            NotifyBankConfigChanged();
+            SyncGuidTab(true);
+        }
+
+        private void NotifyBankConfigChanged()
+        {
+            _cfg.SaveAll();
+            _onBankConfigChanged?.Invoke();
+        }
+
+        // ==================== TAB 3: TARGET (PICK MAP + Auto Sites + Manual) ====================
         private void BuildTargetPane(Transform p)
         {
             var curWell = VectorResources.CreatePanel("T2Cur", p, VectorResources.WellBg, VectorResources.Line, 1f);
@@ -655,8 +803,8 @@ namespace VectorHUD.Widgets
         private void SwitchTab(int tab)
         {
             _activeTab = tab;
-            if (tab != 2) _pickingOnMap = false;
-            for (int i = 0; i < 4; i++)
+            if (tab != 3) _pickingOnMap = false;
+            for (int i = 0; i < 5; i++)
             {
                 bool on = i == tab;
                 _panes[i].SetActive(on);
@@ -762,8 +910,124 @@ namespace VectorHUD.Widgets
 
             if (_activeTab == 0) SyncImpactTab();
             else if (_activeTab == 1) SyncDescentInputs(forceInputs, v);
-            else if (_activeTab == 2) SyncTargetTab(forceInputs, v);
+            else if (_activeTab == 2) SyncGuidTab(forceInputs);
+            else if (_activeTab == 3) SyncTargetTab(forceInputs, v);
             else SyncCfgTab();
+        }
+
+        private void SyncGuidTab(bool forceInputs)
+        {
+            bool sturn = _cfg.ReentryMode == ReentryGuidMode.BankSTurn;
+
+            VectorResources.SetButtonStyle(_modeDirBg, _modeDirLbl,
+                !sturn ? VectorResources.AccentFill : VectorResources.Surface1,
+                !sturn ? VectorResources.Accent : VectorResources.Line,
+                !sturn ? VectorResources.Accent : VectorResources.FgMuted);
+            VectorResources.SetButtonStyle(_modeSTurnBg, _modeSTurnLbl,
+                sturn ? VectorResources.OkFill : VectorResources.Surface1,
+                sturn ? VectorResources.Ok : VectorResources.Line,
+                sturn ? VectorResources.Ok : VectorResources.FgMuted);
+
+            _liftPolLbl.text = _cfg.ReentryInvertLift ? "LIFT INV" : "LIFT NML";
+            VectorResources.SetButtonStyle(_liftPolBg, _liftPolLbl,
+                _cfg.ReentryInvertLift ? VectorResources.AmberFill : VectorResources.Surface1,
+                _cfg.ReentryInvertLift ? VectorResources.Amber : VectorResources.Line,
+                _cfg.ReentryInvertLift ? VectorResources.Amber : VectorResources.Fg2);
+
+            VectorResources.SetButtonStyle(_flipBg, _flipLbl,
+                sturn ? VectorResources.AmberFill : VectorResources.WellBg,
+                sturn ? VectorResources.Amber : VectorResources.LineSoft,
+                sturn ? VectorResources.Amber : VectorResources.FgDim);
+
+            ReentryBankController bc = _getBankCtrl != null ? _getBankCtrl() : null;
+            if (sturn && bc != null)
+            {
+                Color pCol;
+                Color pFill;
+                _fmt.Clear();
+                switch (bc.Phase)
+                {
+                    case ReentryBankPhase.WaitQ:
+                        _fmt.Append("WAIT Q · T"); _fmt.AppendFixed(bc.TargetBankMagDeg, 0); _fmt.Append('°');
+                        pCol = VectorResources.Accent; pFill = VectorResources.AccentFill;
+                        break;
+                    case ReentryBankPhase.Reversing:
+                        _fmt.Append(bc.BankSign >= 0 ? "REV > R " : "REV > L ");
+                        _fmt.AppendFixed(bc.TargetBankMagDeg, 0); _fmt.Append('°');
+                        pCol = VectorResources.Amber; pFill = VectorResources.AmberFill;
+                        break;
+                    case ReentryBankPhase.Terminal:
+                        _fmt.Append("TERM · LEVEL");
+                        pCol = VectorResources.Accent; pFill = VectorResources.AccentFill;
+                        break;
+                    case ReentryBankPhase.HoldRight:
+                    case ReentryBankPhase.HoldLeft:
+                        _fmt.Append(bc.BankSign >= 0 ? "R " : "L ");
+                        _fmt.AppendFixed(Math.Abs(bc.CommandedBankDeg), 0); _fmt.Append('°');
+                        _fmt.Append(bc.UsingFnpegSolver ? " · FNPEG" : " · PROP");
+                        pCol = VectorResources.Ok; pFill = VectorResources.OkFill;
+                        break;
+                    default:
+                        _fmt.Append("S-TURN RDY");
+                        pCol = VectorResources.Fg2; pFill = VectorResources.WellBg;
+                        break;
+                }
+                _fmt.Commit(_guidPhaseLbl);
+                VectorResources.SetButtonStyle(_guidPhaseBg, _guidPhaseLbl, pFill, pCol, pCol);
+
+                float tgtSigned = bc.BankSign * bc.TargetBankMagDeg;
+                _bankGauge.SetState(true, bc.Phase, _cfg.ReentryMaxBankDeg, bc.CommandedBankDeg,
+                    bc.CurrentVesselBankDeg, tgtSigned, bc.AzimuthErrDeg, bc.ActiveCorridorDeg);
+
+                _fmt.Clear();
+                _fmt.Append("CMD "); _fmt.AppendFixed(bc.CommandedBankDeg, 0, false, true);
+                _fmt.Append("° · ACT "); _fmt.AppendFixed(bc.CurrentVesselBankDeg, 0, false, true); _fmt.Append('°');
+                _fmt.Commit(_gaugeBankLbl);
+
+                _fmt.Clear();
+                _fmt.Append("AZM "); _fmt.AppendFixed(bc.AzimuthErrDeg, 1, false, true);
+                _fmt.Append("° / ±"); _fmt.AppendFixed(bc.ActiveCorridorDeg, 1); _fmt.Append('°');
+                _fmt.Commit(_gaugeCorrLbl);
+            }
+            else
+            {
+                _guidPhaseLbl.text = sturn ? "S-TURN IDLE" : "DIRECT MODE";
+                VectorResources.SetButtonStyle(_guidPhaseBg, _guidPhaseLbl, VectorResources.WellBg, VectorResources.Line, VectorResources.FgMuted);
+                _bankGauge.SetState(false, ReentryBankPhase.Idle, _cfg.ReentryMaxBankDeg, 0f, 0f, 0f, 0f, _cfg.ReentryCorridorDeg);
+                _gaugeBankLbl.text = "WINGS LEVEL";
+                _gaugeCorrLbl.text = "PITCH / YAW";
+            }
+
+            if (forceInputs)
+            {
+                if (!_inpMaxBank.isFocused)  VectorResources.SetInputTextQuiet(_inpMaxBank,  _cfg.ReentryMaxBankDeg.ToString("0", CultureInfo.InvariantCulture));
+                if (!_inpCorr.isFocused)     VectorResources.SetInputTextQuiet(_inpCorr,     _cfg.ReentryCorridorDeg.ToString("0.0", CultureInfo.InvariantCulture));
+                if (!_inpRollRate.isFocused) VectorResources.SetInputTextQuiet(_inpRollRate, _cfg.ReentryRollRateDegSec.ToString("0.0", CultureInfo.InvariantCulture));
+                if (!_inpCutMach.isFocused)  VectorResources.SetInputTextQuiet(_inpCutMach,  _cfg.ReentryCutoffMach.ToString("0.0", CultureInfo.InvariantCulture));
+                if (!_inpFixBank.isFocused)  VectorResources.SetInputTextQuiet(_inpFixBank,  _cfg.ReentryFixedBankDeg.ToString("0", CultureInfo.InvariantCulture));
+            }
+
+            if (_trj.HasTarget && _trj.HasImpact)
+            {
+                _fmt.Clear();
+                _fmt.Append("DR ");
+                _fmt.Append(_trj.DownrangeErrMeters >= 0.0 ? '+' : '-');
+                AppendCompactDist(Math.Abs(_trj.DownrangeErrMeters));
+                _fmt.Append(" · CR ");
+                _fmt.Append(_trj.CrossrangeErrMeters >= 0.0 ? 'L' : 'R');
+                AppendCompactDist(Math.Abs(_trj.CrossrangeErrMeters));
+                if (sturn && _trj.HasBankSolver && _trj.HasSolvedBank)
+                {
+                    _fmt.Append(" · B"); _fmt.AppendFixed(_trj.SolvedBankDeg, 0); _fmt.Append('°');
+                }
+                _fmt.Commit(_guidErrLbl);
+                _guidErrLbl.color = _trj.TargetDistMeters < 1000.0 ? VectorResources.Ok : VectorResources.Fg2;
+            }
+            else
+            {
+                _guidErrLbl.text = sturn ? "NO TARGET · FIXED-BANK S-TURN" : "NO TARGET · PROFILE ONLY";
+                _guidErrLbl.color = VectorResources.FgMuted;
+            }
         }
 
         private void SyncImpactTab()

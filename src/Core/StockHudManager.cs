@@ -48,7 +48,7 @@ namespace VectorHUD.Core
 
         private float _nextEnforceTime;
 
-        public void Apply(VectorHudSettings cfg, MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null, TwpBridge twp = null)
+        public void Apply(VectorHudSettings cfg, MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null, TwpBridge twp = null, MoarConicsBridge mc = null)
         {
             if (cfg == null) return;
 
@@ -128,6 +128,9 @@ namespace VectorHUD.Core
 
                 // 13. Optional TransferWindowPlanner legacy IMGUI window (keeps TWP LambertSolver & 3D Map Overlays active!)
                 twp?.SetStockUiHidden(cfg.HideTwpUi);
+
+                // 14. Optional MoarConics legacy IMGUI & duplicate toolbar icon (keeps AVX2 solvers & Map Ghost Ribbon active!)
+                mc?.SetLegacyUiHidden(cfg.HideMoarConicsUi);
             }
             catch (Exception ex)
             {
@@ -139,14 +142,14 @@ namespace VectorHUD.Core
         /// Lightweight 2 Hz guard ensuring KSP UIPanelTransitions or newly spawned 3D markers /
         /// KER SectionWindows do not re-expose hidden elements.
         /// </summary>
-        public void Enforce(VectorHudSettings cfg, MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null, TwpBridge twp = null)
+        public void Enforce(VectorHudSettings cfg, MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null, TwpBridge twp = null, MoarConicsBridge mc = null)
         {
             if (Time.unscaledTime < _nextEnforceTime) return;
             _nextEnforceTime = Time.unscaledTime + 0.5f;
-            Apply(cfg, mj, fmrs, trj, far, twp);
+            Apply(cfg, mj, fmrs, trj, far, twp, mc);
         }
 
-        public void RestoreAll(MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null)
+        public void RestoreAll(MechJebBridge mj = null, FmrsBridge fmrs = null, TrajectoriesBridge trj = null, FarBridge far = null, MoarConicsBridge mc = null)
         {
             foreach (var entry in _managed.Values)
             {
@@ -184,6 +187,7 @@ namespace VectorHUD.Core
             try { fmrs?.RestoreStockUi(); } catch { }
             try { trj?.RestoreLegacyUi(); } catch { }
             try { far?.RestoreAirspeedDisplay(); } catch { }
+            try { mc?.RestoreLegacyUi(); } catch { }
         }
 
         private void ResolveBtwTypesOnce()

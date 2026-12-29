@@ -25,9 +25,9 @@ namespace VectorHUD.Widgets
         private readonly SystemHeatBridge _sh;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(32);
 
-        private VectorRectGraphic _sigBars, _alertBg, _stgBg, _allBg, _wingBtnBg;
+        private VectorRectGraphic _sigBars, _alertBg, _stgBg, _allBg, _wingBtnBg, _topSeam;
         private TextMeshProUGUI _sigLbl, _alertLbl, _stgLbl, _allLbl, _wingBtnLbl;
-        private RectTransform _resContent;
+        private RectTransform _resScrollHostRt, _resContent;
 
         // Wing containers (Opsi A context switch)
         private GameObject _shWingPane, _chemWingPane;
@@ -35,6 +35,8 @@ namespace VectorHUD.Widgets
         private VectorRectGraphic _radBg, _rxBg;
         private TextMeshProUGUI _radLbl, _rxLbl;
         private TextMeshProUGUI _chemEcNet, _chemSolar, _chemComm, _chemTemp;
+
+        private WidgetLayoutVariant _variant = WidgetLayoutVariant.Default;
 
         private bool _stageOnly;
         private Guid _lastVesselId;
@@ -105,12 +107,13 @@ namespace VectorHUD.Widgets
             VectorResources.CreateButton("ResWingBtn", root, "›", 10f, ToggleWing, out _wingBtnBg, out _wingBtnLbl);
             VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 209f, 4f, 17f, 17f);
 
-            var seam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(seam.rectTransform, 0f, 24f, 232f, 1f);
+            _topSeam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
+            VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 24f, 232f, 1f);
 
             // Fixed-height 3px overlay-scrollable resource bar list
             var host = VectorResources.CreateUIObject("ResScrollHost", root);
-            VectorResources.SetTopLeft(host.GetComponent<RectTransform>(), 6f, 27f, 220f, 72f);
+            _resScrollHostRt = host.GetComponent<RectTransform>();
+            VectorResources.SetTopLeft(_resScrollHostRt, 6f, 27f, 220f, 72f);
             PopupFrame.CreateOverlayScrollView(host.transform, out _resContent);
         }
 
@@ -174,26 +177,125 @@ namespace VectorHUD.Widgets
             UpdateWingToggleVisual();
         }
 
-        private void ApplySideLayout(bool flippedLeft)
+        public void SetVariant(WidgetLayoutVariant variant)
         {
-            if (flippedLeft)
+            variant = VectorHudSettings.SanitizeVariant("resources", variant);
+            _variant = variant;
+
+            switch (_variant)
             {
-                // Wing expands LEFT -> move toggle to left edge & shift header elements right cleanly
-                VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 6f, 4f, 17f, 17f);
-                VectorResources.SetTopLeft(_sigBars.rectTransform, 27f, 6f, 14f, 12f);
-                VectorResources.SetTopLeft(_sigLbl.rectTransform, 44f, 5f, 68f, 15f);
-                VectorResources.SetTopLeft(_alertBg.rectTransform, 114f, 5f, 44f, 15f);
-                VectorResources.SetTopLeft(_stgBg.rectTransform, 164f, 4f, 30f, 17f);
-                VectorResources.SetTopLeft(_allBg.rectTransform, 195f, 4f, 30f, 17f);
+                case WidgetLayoutVariant.HorizontalSlim:
+                    Frame.SetCoreSize(416f, 54f);
+                    Frame.ConfigureWing(WingDockAxis.Vertical, 204f, 104f, alignBottom: false, verticalAlignRight: true);
+                    break;
+                case WidgetLayoutVariant.Vertical:
+                    Frame.SetCoreSize(164f, 176f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, 204f, 104f, alignBottom: false);
+                    break;
+                case WidgetLayoutVariant.VerticalSlim:
+                    Frame.SetCoreSize(118f, 214f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, 204f, 104f, alignBottom: false);
+                    break;
+                default:
+                    Frame.SetCoreSize(232f, 104f);
+                    Frame.ConfigureWing(WingDockAxis.Horizontal, 204f, 0f, alignBottom: false);
+                    break;
+            }
+
+            ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
+            _lastPartCount = -1;
+            _nextPoll = 0f;
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (v != null)
+            {
+                _lastVesselId = v.id;
+                _lastPartCount = v.Parts != null ? v.Parts.Count : 0;
+                RebuildResourceRows(v);
+            }
+        }
+
+        private void ApplySideLayout(bool flipped)
+        {
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                VectorResources.SetTopLeft(_sigBars.rectTransform, 6f, 6f, 14f, 12f);
+                VectorResources.SetTopLeft(_sigLbl.rectTransform, 23f, 5f, 80f, 14f);
+                _sigLbl.fontSize = 7.5f * VectorResources.FontScale;
+                VectorResources.SetTopLeft(_alertBg.rectTransform, 6f, 19f, 95f, 11f);
+                VectorResources.SetTopLeft(_stgBg.rectTransform, 6f, 32f, 46f, 17f);
+                VectorResources.SetTopLeft(_allBg.rectTransform, 55f, 32f, 46f, 17f);
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 108f, 0f, 1f, 54f);
+                VectorResources.SetTopLeft(_resScrollHostRt, 113f, 4f, 279f, 46f);
+                VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 396f, 5f, 15f, 44f);
+            }
+            else if (_variant == WidgetLayoutVariant.Vertical)
+            {
+                _sigLbl.fontSize = 7.6f * VectorResources.FontScale;
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 6f, 4f, 17f, 17f);
+                    VectorResources.SetTopLeft(_sigBars.rectTransform, 27f, 6f, 14f, 12f);
+                    VectorResources.SetTopLeft(_sigLbl.rectTransform, 44f, 5f, 70f, 15f);
+                    VectorResources.SetTopLeft(_alertBg.rectTransform, 116f, 5f, 42f, 14f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_sigBars.rectTransform, 6f, 6f, 14f, 12f);
+                    VectorResources.SetTopLeft(_sigLbl.rectTransform, 23f, 5f, 72f, 15f);
+                    VectorResources.SetTopLeft(_alertBg.rectTransform, 96f, 5f, 42f, 14f);
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 141f, 4f, 17f, 17f);
+                }
+                VectorResources.SetTopLeft(_stgBg.rectTransform, 6f, 24f, 74f, 16f);
+                VectorResources.SetTopLeft(_allBg.rectTransform, 84f, 24f, 74f, 16f);
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 44f, 164f, 1f);
+                VectorResources.SetTopLeft(_resScrollHostRt, 6f, 48f, 152f, 123f);
+            }
+            else if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                _sigLbl.fontSize = 7.2f * VectorResources.FontScale;
+                if (flipped)
+                {
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 5f, 4f, 17f, 17f);
+                    VectorResources.SetTopLeft(_sigBars.rectTransform, 25f, 6f, 14f, 12f);
+                    VectorResources.SetTopLeft(_sigLbl.rectTransform, 41f, 5f, 72f, 15f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_sigBars.rectTransform, 5f, 6f, 14f, 12f);
+                    VectorResources.SetTopLeft(_sigLbl.rectTransform, 21f, 5f, 72f, 15f);
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 96f, 4f, 17f, 17f);
+                }
+                VectorResources.SetTopLeft(_stgBg.rectTransform, 5f, 24f, 32f, 16f);
+                VectorResources.SetTopLeft(_allBg.rectTransform, 39f, 24f, 32f, 16f);
+                VectorResources.SetTopLeft(_alertBg.rectTransform, 73f, 25f, 40f, 14f);
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 44f, 118f, 1f);
+                VectorResources.SetTopLeft(_resScrollHostRt, 5f, 48f, 108f, 161f);
             }
             else
             {
-                VectorResources.SetTopLeft(_sigBars.rectTransform, 7f, 6f, 14f, 12f);
-                VectorResources.SetTopLeft(_sigLbl.rectTransform, 24f, 5f, 70f, 15f);
-                VectorResources.SetTopLeft(_alertBg.rectTransform, 92f, 5f, 44f, 15f);
-                VectorResources.SetTopLeft(_stgBg.rectTransform, 144f, 4f, 30f, 17f);
-                VectorResources.SetTopLeft(_allBg.rectTransform, 175f, 4f, 30f, 17f);
-                VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 209f, 4f, 17f, 17f);
+                _sigLbl.fontSize = 7.8f * VectorResources.FontScale;
+                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 24f, 232f, 1f);
+                VectorResources.SetTopLeft(_resScrollHostRt, 6f, 27f, 220f, 72f);
+
+                if (flipped)
+                {
+                    // Wing expands LEFT -> move toggle to left edge & shift header elements right cleanly
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 6f, 4f, 17f, 17f);
+                    VectorResources.SetTopLeft(_sigBars.rectTransform, 27f, 6f, 14f, 12f);
+                    VectorResources.SetTopLeft(_sigLbl.rectTransform, 44f, 5f, 68f, 15f);
+                    VectorResources.SetTopLeft(_alertBg.rectTransform, 114f, 5f, 44f, 15f);
+                    VectorResources.SetTopLeft(_stgBg.rectTransform, 164f, 4f, 30f, 17f);
+                    VectorResources.SetTopLeft(_allBg.rectTransform, 195f, 4f, 30f, 17f);
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_sigBars.rectTransform, 7f, 6f, 14f, 12f);
+                    VectorResources.SetTopLeft(_sigLbl.rectTransform, 24f, 5f, 70f, 15f);
+                    VectorResources.SetTopLeft(_alertBg.rectTransform, 92f, 5f, 44f, 15f);
+                    VectorResources.SetTopLeft(_stgBg.rectTransform, 144f, 4f, 30f, 17f);
+                    VectorResources.SetTopLeft(_allBg.rectTransform, 175f, 4f, 30f, 17f);
+                    VectorResources.SetTopLeft(_wingBtnBg.rectTransform, 209f, 4f, 17f, 17f);
+                }
             }
             UpdateWingToggleVisual();
         }
@@ -201,8 +303,16 @@ namespace VectorHUD.Widgets
         private void UpdateWingToggleVisual()
         {
             bool open = Frame.IsWingOpen;
-            bool left = Frame.IsWingFlippedLeft;
-            _wingBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            if (Frame.WingAxis == WingDockAxis.Vertical)
+            {
+                bool up = Frame.IsWingFlippedUp;
+                _wingBtnLbl.text = up ? (open ? "v" : "^") : (open ? "^" : "v");
+            }
+            else
+            {
+                bool left = Frame.IsWingFlippedLeft;
+                _wingBtnLbl.text = left ? (open ? "›" : "‹") : (open ? "‹" : "›");
+            }
             VectorResources.SetButtonStyle(_wingBtnBg, _wingBtnLbl,
                 open ? VectorResources.AccentFill : VectorResources.Surface1,
                 open ? VectorResources.Accent : VectorResources.Line,
@@ -444,6 +554,56 @@ namespace VectorHUD.Widgets
                 return string.CompareOrdinal(a.name, b.name);
             });
 
+            if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                // 2-column compact rows inside 279x46 scroll well
+                for (int i = 0; i < ordered.Count; i += 2)
+                {
+                    var rowHost = VectorResources.CreateUIObject("ResPair_" + i, _resContent);
+                    var le = rowHost.AddComponent<LayoutElement>();
+                    le.preferredHeight = 20f;
+
+                    for (int c = 0; c < 2 && (i + c) < ordered.Count; c++)
+                    {
+                        PartResourceDefinition def = ordered[i + c];
+                        int resId = def.id;
+                        string code = AbbrevResource(def.name);
+
+                        var cell = VectorResources.CreatePanel("Res_" + code, rowHost.transform, Color.clear, Color.clear, 0f, true);
+                        VectorResources.SetTopLeft(cell.rectTransform, c * 138f, 0f, 134f, 20f);
+
+                        var btn = cell.gameObject.AddComponent<Button>();
+                        btn.transition = Selectable.Transition.None;
+                        btn.onClick.AddListener(() => ToggleResourceFlowLock(resId));
+
+                        var codeLbl = VectorResources.CreateText("C", cell.transform, code, 7.4f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+                        VectorResources.SetTopLeft(codeLbl.rectTransform, 0f, 0f, 29f, 20f);
+
+                        var bar = VectorResources.CreatePanel("B", cell.transform, new Color(1f, 1f, 1f, 0.08f), Color.clear, 0f);
+                        bar.UseProgressFill = true;
+                        bar.ProgressStart = 0f;
+                        VectorResources.SetTopLeft(bar.rectTransform, 30f, 8f, 47f, 4f);
+
+                        var valLbl = VectorResources.CreateText("V", cell.transform, "0", 7.6f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
+                        VectorResources.SetTopLeft(valLbl.rectTransform, 78f, 0f, 47f, 20f);
+
+                        var lockDot = VectorResources.CreatePanel("L", cell.transform, VectorResources.Ok, Color.clear, 0f);
+                        VectorResources.SetTopLeft(lockDot.rectTransform, 128f, 8f, 4f, 4f);
+
+                        _resRows.Add(new ResourceRow
+                        {
+                            ResId = resId,
+                            Code = code,
+                            IsEc = def.name == "ElectricCharge",
+                            Bar = bar,
+                            ValLbl = valLbl,
+                            LockDot = lockDot
+                        });
+                    }
+                }
+                return;
+            }
+
             for (int i = 0; i < ordered.Count; i++)
             {
                 PartResourceDefinition def = ordered[i];
@@ -452,25 +612,68 @@ namespace VectorHUD.Widgets
 
                 var rowBg = VectorResources.CreatePanel("Res_" + code, _resContent, Color.clear, Color.clear, 0f, true);
                 var le = rowBg.gameObject.AddComponent<LayoutElement>();
-                le.preferredHeight = 17.5f;
 
                 var btn = rowBg.gameObject.AddComponent<Button>();
                 btn.transition = Selectable.Transition.None;
                 btn.onClick.AddListener(() => ToggleResourceFlowLock(resId));
 
-                var codeLbl = VectorResources.CreateText("C", rowBg.transform, code, 7.8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-                VectorResources.SetTopLeft(codeLbl.rectTransform, 0f, 0f, 38f, 17.5f);
+                VectorRectGraphic bar, lockDot;
+                TextMeshProUGUI valLbl;
 
-                var bar = VectorResources.CreatePanel("B", rowBg.transform, new Color(1f, 1f, 1f, 0.08f), Color.clear, 0f);
-                bar.UseProgressFill = true;
-                bar.ProgressStart = 0f;
-                VectorResources.SetTopLeft(bar.rectTransform, 40f, 7f, 94f, 4f);
+                if (_variant == WidgetLayoutVariant.VerticalSlim)
+                {
+                    le.preferredHeight = 23f;
 
-                var valLbl = VectorResources.CreateText("V", rowBg.transform, "0", 8.2f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
-                VectorResources.SetTopLeft(valLbl.rectTransform, 136f, 0f, 64f, 17.5f);
+                    var codeLbl = VectorResources.CreateText("C", rowBg.transform, code, 7.4f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+                    VectorResources.SetTopLeft(codeLbl.rectTransform, 0f, 0f, 38f, 13f);
 
-                var lockDot = VectorResources.CreatePanel("L", rowBg.transform, VectorResources.Ok, Color.clear, 0f);
-                VectorResources.SetTopLeft(lockDot.rectTransform, 205f, 7f, 4f, 4f);
+                    valLbl = VectorResources.CreateText("V", rowBg.transform, "0", 7.8f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
+                    VectorResources.SetTopLeft(valLbl.rectTransform, 38f, 0f, 62f, 13f);
+
+                    bar = VectorResources.CreatePanel("B", rowBg.transform, new Color(1f, 1f, 1f, 0.08f), Color.clear, 0f);
+                    bar.UseProgressFill = true;
+                    bar.ProgressStart = 0f;
+                    VectorResources.SetTopLeft(bar.rectTransform, 0f, 16f, 92f, 4f);
+
+                    lockDot = VectorResources.CreatePanel("L", rowBg.transform, VectorResources.Ok, Color.clear, 0f);
+                    VectorResources.SetTopLeft(lockDot.rectTransform, 96f, 16f, 4f, 4f);
+                }
+                else if (_variant == WidgetLayoutVariant.Vertical)
+                {
+                    le.preferredHeight = 17.5f;
+
+                    var codeLbl = VectorResources.CreateText("C", rowBg.transform, code, 7.6f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+                    VectorResources.SetTopLeft(codeLbl.rectTransform, 0f, 0f, 32f, 17.5f);
+
+                    bar = VectorResources.CreatePanel("B", rowBg.transform, new Color(1f, 1f, 1f, 0.08f), Color.clear, 0f);
+                    bar.UseProgressFill = true;
+                    bar.ProgressStart = 0f;
+                    VectorResources.SetTopLeft(bar.rectTransform, 33f, 7f, 52f, 4f);
+
+                    valLbl = VectorResources.CreateText("V", rowBg.transform, "0", 8.0f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
+                    VectorResources.SetTopLeft(valLbl.rectTransform, 86f, 0f, 51f, 17.5f);
+
+                    lockDot = VectorResources.CreatePanel("L", rowBg.transform, VectorResources.Ok, Color.clear, 0f);
+                    VectorResources.SetTopLeft(lockDot.rectTransform, 141f, 7f, 4f, 4f);
+                }
+                else
+                {
+                    le.preferredHeight = 17.5f;
+
+                    var codeLbl = VectorResources.CreateText("C", rowBg.transform, code, 7.8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+                    VectorResources.SetTopLeft(codeLbl.rectTransform, 0f, 0f, 38f, 17.5f);
+
+                    bar = VectorResources.CreatePanel("B", rowBg.transform, new Color(1f, 1f, 1f, 0.08f), Color.clear, 0f);
+                    bar.UseProgressFill = true;
+                    bar.ProgressStart = 0f;
+                    VectorResources.SetTopLeft(bar.rectTransform, 40f, 7f, 94f, 4f);
+
+                    valLbl = VectorResources.CreateText("V", rowBg.transform, "0", 8.2f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
+                    VectorResources.SetTopLeft(valLbl.rectTransform, 136f, 0f, 64f, 17.5f);
+
+                    lockDot = VectorResources.CreatePanel("L", rowBg.transform, VectorResources.Ok, Color.clear, 0f);
+                    VectorResources.SetTopLeft(lockDot.rectTransform, 205f, 7f, 4f, 4f);
+                }
 
                 _resRows.Add(new ResourceRow
                 {

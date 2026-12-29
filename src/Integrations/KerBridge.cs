@@ -43,6 +43,8 @@ namespace VectorHUD.Integrations
             new TelemetryFieldDef { Id = "sma",     Category = "orb", ShortLabel = "SMA",    DisplayName = "Semi-Major Axis",   RequiresKer = false },
             new TelemetryFieldDef { Id = "lan",     Category = "orb", ShortLabel = "LAN",    DisplayName = "Long. Asc. Node",   RequiresKer = false },
             new TelemetryFieldDef { Id = "argpe",   Category = "orb", ShortLabel = "ARG",    DisplayName = "Arg. of Periapsis", RequiresKer = false },
+            new TelemetryFieldDef { Id = "fbstart", Category = "orb", ShortLabel = "BURN T-", DisplayName = "Finite Burn Start", RequiresKer = false },
+            new TelemetryFieldDef { Id = "fbgloss", Category = "orb", ShortLabel = "G-LOSS", DisplayName = "Finite Grav Loss",  RequiresKer = false },
 
             // SRF
             new TelemetryFieldDef { Id = "mach",    Category = "srf", ShortLabel = "MACH",   DisplayName = "Mach Number",       RequiresKer = false },
@@ -84,6 +86,8 @@ namespace VectorHUD.Integrations
             new TelemetryFieldDef { Id = "csep",    Category = "rdv", ShortLabel = "CA SEP", DisplayName = "Closest Approach",  RequiresKer = true  },
             new TelemetryFieldDef { Id = "tca",     Category = "rdv", ShortLabel = "T-CA",   DisplayName = "Time to Closest",   RequiresKer = true  },
             new TelemetryFieldDef { Id = "phase",   Category = "rdv", ShortLabel = "PHASE",  DisplayName = "Phase Angle",       RequiresKer = true  },
+            new TelemetryFieldDef { Id = "arrpe",   Category = "rdv", ShortLabel = "ARR PE", DisplayName = "Arrival Periapsis", RequiresKer = false },
+            new TelemetryFieldDef { Id = "arrcap",  Category = "rdv", ShortLabel = "CAP ΔV", DisplayName = "Arrival Capture ΔV", RequiresKer = false },
 
             // BDY
             new TelemetryFieldDef { Id = "grav",    Category = "bdy", ShortLabel = "GRAV",   DisplayName = "Surface Gravity",   RequiresKer = false },
@@ -103,6 +107,7 @@ namespace VectorHUD.Integrations
         private SystemHeatBridge _shBridge;
         private FarBridge _farBridge;
         private TrajectoriesBridge _trjBridge;
+        private MoarConicsBridge _mcBridge;
 
         static KerBridge()
         {
@@ -115,11 +120,12 @@ namespace VectorHUD.Integrations
             return _byId.TryGetValue(id ?? "", out var def) ? def : Catalog[0];
         }
 
-        public KerBridge(SystemHeatBridge shBridge, FarBridge farBridge = null, TrajectoriesBridge trjBridge = null)
+        public KerBridge(SystemHeatBridge shBridge, FarBridge farBridge = null, TrajectoriesBridge trjBridge = null, MoarConicsBridge mcBridge = null)
         {
             _shBridge = shBridge;
             _farBridge = farBridge;
             _trjBridge = trjBridge;
+            _mcBridge = mcBridge;
             ResolveKerOnce();
         }
 
@@ -488,6 +494,36 @@ namespace VectorHUD.Integrations
                 case "phase":
                     if (!TryReadKerDouble(_pRdvPhase, out double ph)) { fmt.Append("--"); break; }
                     fmt.AppendFixed(ph, 1); fmt.Append('°');
+                    break;
+                case "arrpe":
+                    if (_mcBridge == null || !_mcBridge.IsInstalled) { fmt.Append("--"); break; }
+                    _mcBridge.PollNode0(v, includeFiniteBurn: false);
+                    if (!_mcBridge.Arrival0.Valid || !_mcBridge.Arrival0.HasEncounter) { fmt.Append("--"); break; }
+                    fmt.FormatDistance(_mcBridge.Arrival0.PeAltitude, false);
+                    col = _mcBridge.Arrival0.PeAltitude < 0.0 ? VectorResources.Danger : VectorResources.Accent;
+                    break;
+                case "arrcap":
+                    if (_mcBridge == null || !_mcBridge.IsInstalled) { fmt.Append("--"); break; }
+                    _mcBridge.PollNode0(v, includeFiniteBurn: false);
+                    if (!_mcBridge.Arrival0.Valid || !_mcBridge.Arrival0.HasEncounter) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_mcBridge.Arrival0.CaptureDvCircular, 0, true); fmt.Append(" m/s");
+                    col = VectorResources.Amber;
+                    break;
+                case "fbstart":
+                    if (_mcBridge == null || !_mcBridge.IsInstalled || v?.patchedConicSolver == null || v.patchedConicSolver.maneuverNodes.Count == 0) { fmt.Append("--"); break; }
+                    _mcBridge.PollNode0(v, includeFiniteBurn: true);
+                    if (!_mcBridge.TryGetBestBurnTiming(out _, out double fbPre)) { fmt.Append("--"); break; }
+                    double startDt = v.patchedConicSolver.maneuverNodes[0].UT - fbPre - Planetarium.GetUniversalTime();
+                    fmt.FormatDurationCompact(startDt, true);
+                    col = startDt <= 10.0 ? VectorResources.Danger : (startDt <= 60.0 ? VectorResources.Amber : VectorResources.Fg);
+                    break;
+                case "fbgloss":
+                    if (_mcBridge == null || !_mcBridge.IsInstalled) { fmt.Append("--"); break; }
+                    _mcBridge.PollNode0(v, includeFiniteBurn: true);
+                    if (!_mcBridge.Finite0.Valid) { fmt.Append("--"); break; }
+                    fmt.AppendFixed(_mcBridge.Finite0.GravLossDv, 1); fmt.Append(" m/s");
+                    if (_mcBridge.Finite0.ImpactWarning) col = VectorResources.Danger;
+                    else if (_mcBridge.Finite0.GravLossDv >= 50.0) col = VectorResources.Amber;
                     break;
 
                 case "grav":
