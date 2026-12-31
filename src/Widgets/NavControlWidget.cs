@@ -70,24 +70,57 @@ namespace VectorHUD.Widgets
         // Guidance & Smooth ATT State Machine
         private bool _guidOn;
         private bool _trjGuidActive;
+        private bool _trjGuidArmed;
         private float _nextTrjGuidTime;
         private GuidanceCommand _activeCmd = GuidanceCommand.Hold;
         private readonly ReentryBankController _bankCtrl = new ReentryBankController();
+        private readonly TaemHacController _taemCtrl = new TaemHacController();
+        private Guid _aeroCtrlVesselId;
+        private int _aeroCtrlPartCount = -1;
+        private bool _hasAeroCtrlSurfaces;
+        private float _aeroGripStableSec;
+        private bool _rcsAutoDisabledThisEntry;
+
         public ReentryBankController BankController => _bankCtrl;
+        public TaemHacController TaemController => _taemCtrl;
         public bool IsTrjGuidActive => _trjGuidActive;
+        public bool IsTrjGuidArmed => _trjGuidArmed;
         public bool CanUseTrjGuid => (_mj != null && _mj.HasVesselMechJeb || HasStarshipFlapGncApi) && _trj != null && _trj.IsInstalled;
         public event Action OnTrjGuidChanged;
+
+        public void ArmAutoTrjGuidance()
+        {
+            if (_trjGuidActive || !CanUseTrjGuid) return;
+            _trjGuidArmed = true;
+            SyncBankConfigToSolver();
+            RefreshTrjButtonVisual();
+            OnTrjGuidChanged?.Invoke();
+        }
 
         public void SyncBankConfigToSolver()
         {
             if (_trj == null || !_trj.IsInstalled || _cfg == null) return;
             bool enableBank = _cfg.ReentryMode == ReentryGuidMode.BankSTurn;
-            _trj.SetBankGuidanceConfig(
+            Vessel v = FlightGlobals.ActiveVessel;
+            double taemDist = ReentryBankController.ResolveEffectiveTaemDistMeters(v != null ? v.mainBody : null, _cfg);
+
+            _trj.SetEnergyGuidanceConfig(
                 enableBank,
+                _cfg.ReentryUseAutoAoA,
+                _cfg.ReentryVehicleClass,
+                _cfg.ReentryMaxAoADeg,
                 _cfg.ReentryMaxBankDeg,
                 _cfg.ReentryFixedBankDeg,
+                _cfg.ReentryCorridorDeg,
+                _cfg.ReentryRollRateDegSec,
+                _cfg.ReentryMaxG,
+                taemDist,
+                _cfg.ReentryCutoffMach,
                 _cfg.ReentryInvertLift,
-                _cfg.ReentryCutoffMach);
+                _cfg.ReentryOnlineAeroBias,
+                _cfg.ReentryAoAModulation,
+                _cfg.ReentryShowFootprint,
+                _bankCtrl.BankSign);
         }
 
         public void RequestManualRollFlip()
@@ -148,6 +181,7 @@ namespace VectorHUD.Widgets
             _trj = trj;
             _reentryPopup = reentryPopup;
             _cfg = cfg;
+            _bankCtrl.TerminalExtension = _taemCtrl;
             Frame = WidgetFrame.Create("nav", canvasRoot, 380f, 300f, 188f);
             BuildCore(cfg);
             BuildAttWing();
@@ -708,7 +742,50 @@ namespace VectorHUD.Widgets
             {
                 _lastVesselId = v.id;
                 _bankCtrl.Reset();
+                _taemCtrl.Reset();
+                _taemCtrl.InvalidateRunwayCache();
+                _rcsAutoDisabledThisEntry = false;
+                _aeroGripStableSec = 0f;
+                _trjGuidArmed = false;
                 if (_trjGuidActive) DisengageTrjGuidance(false);
+            }
+
+            // 0-latency Stick-Override Handoff during Final Approach (checked every frame, 0 B GC!)
+            if (_trjGuidActive && _taemCtrl.HandoffReady && _cfg.ReentryHandoffMode == 0 &&
+                TaemHacController.IsHumanStickOverrideActive())
+            {
+                DisengageTrjGuidance(true);
+                ScreenMessages.PostScreenMessage("PILOT OVERRIDE — MANUAL CONTROL", 4.0f, ScreenMessageStyle.UPPER_CENTER);
+            }
+
+            // Auto-RCS-Off once aerodynamic surfaces have solid sustained control authority (q >= 2 kPa)
+            if (_trjGuidActive && _cfg.ReentryAutoRcsOff)
+                UpdateAutoRcsOff(v);
+
+            // Auto-Arm Reentry Guidance: waits cleanly until all deorbit maneuver nodes finish,
+            // then engages FNPEG S-Turn Guidance seamlessly as vessel approaches Entry Interface!
+            if (_trjGuidArmed && !_trjGuidActive)
+            {
+                if (v.LandedOrSplashed || !CanUseTrjGuid)
+                {
+                    _trjGuidArmed = false;
+                    OnTrjGuidChanged?.Invoke();
+                }
+                else
+                {
+                    int remNodes = v.patchedConicSolver != null && v.patchedConicSolver.maneuverNodes != null
+                        ? v.patchedConicSolver.maneuverNodes.Count
+                        : 0;
+                    bool burnDone = remNodes == 0 && (_mj == null || !_mj.IsNodeExecuting());
+                    bool enteringAtmo = v.mainBody != null && v.mainBody.atmosphere && v.orbit != null &&
+                                        v.orbit.PeA < v.mainBody.atmosphereDepth &&
+                                        v.altitude <= v.mainBody.atmosphereDepth * 1.18;
+                    if (burnDone && enteringAtmo)
+                    {
+                        _trjGuidArmed = false;
+                        ToggleTrjGuidance();
+                    }
+                }
             }
 
             // Compute surface basis (Up, North, East) & vessel basis (Nose, Right, Dorsal)
@@ -844,9 +921,25 @@ namespace VectorHUD.Widgets
                 Vector3 bankNose = Vector3.zero;
                 Vector3 bankDorsal = Vector3.zero;
                 if (needBankEval)
+                {
                     bankValid = _bankCtrl.UpdateGuidance(v, _trj, _cfg, out bankNose, out bankDorsal);
+                    if (!_bankCtrl.IsTerminalExtensionActive)
+                        _taemCtrl.RefreshRunwayAndOverlay(v, _trj, _cfg, _trj.DisplayTrajectories || _trjGuidActive || (_reentryPopup != null && _reentryPopup.IsOpen));
+                }
                 else
+                {
                     _bankCtrl.Reset();
+                    _taemCtrl.Reset();
+                    _taemCtrl.RefreshRunwayAndOverlay(v, _trj, _cfg, false);
+                }
+
+                // Check TAEM/Final Approach automatic or Decision-Height pilot handoff
+                if (_trjGuidActive && _taemCtrl.HandoffTriggered)
+                {
+                    string hMsg = string.IsNullOrEmpty(_taemCtrl.HandoffReason) ? "PILOT HANDOFF — MANUAL CONTROL" : _taemCtrl.HandoffReason;
+                    DisengageTrjGuidance(true);
+                    ScreenMessages.PostScreenMessage(hMsg, 4.5f, ScreenMessageStyle.UPPER_CENTER);
+                }
 
                 // Live TRJ GUID autopilot tracking:
                 // - S-TURN mode: stability-axis banked (nose, dorsal) -> exact AoA, zero sideslip, smooth roll reversals!
@@ -1173,14 +1266,25 @@ namespace VectorHUD.Widgets
                 DisengageTrjGuidance(true);
                 return;
             }
+            if (_trjGuidArmed)
+            {
+                _trjGuidArmed = false;
+                RefreshTrjButtonVisual();
+                OnTrjGuidChanged?.Invoke();
+                return;
+            }
             if (!CanUseTrjGuid) return;
             if (_asc != null && _asc.IsEngaged) _asc.Disengage();
             _isDamping = false;
             _dampLbl.text = string.Empty;
             Frame.SetWingOpen(false);
             _trjGuidActive = true;
+            _trjGuidArmed = false;
             _guidOn = true;
             _bankCtrl.Reset();
+            _taemCtrl.Reset();
+            _rcsAutoDisabledThisEntry = false;
+            _aeroGripStableSec = 0f;
             SyncBankConfigToSolver();
             _nextTrjGuidTime = 0f;
             RefreshAscButtonVisual();
@@ -1192,6 +1296,8 @@ namespace VectorHUD.Widgets
         {
             if (!_trjGuidActive) return;
             _trjGuidActive = false;
+            _taemCtrl.ReleaseSpeedbrakes();
+            _aeroGripStableSec = 0f;
             EnsureStarshipFlapApi();
             s_sfClearTarget?.Invoke(FlightGlobals.ActiveVessel);
             if (turnGuidanceOff)
@@ -1202,6 +1308,92 @@ namespace VectorHUD.Widgets
             RefreshGuidanceStyles();
             RefreshTrjButtonVisual();
             OnTrjGuidChanged?.Invoke();
+        }
+
+        private void UpdateAutoRcsOff(Vessel v)
+        {
+            if (v == null || v.LandedOrSplashed || v.mainBody == null || !v.mainBody.atmosphere) return;
+
+            double q = v.dynamicPressurekPa;
+            if (q < 0.15)
+            {
+                _rcsAutoDisabledThisEntry = false;
+                _aeroGripStableSec = 0f;
+                return;
+            }
+
+            // Capsules rely on RCS for bank control; never auto-disable RCS on class 2 or if already auto-disabled once!
+            if (_rcsAutoDisabledThisEntry || _cfg.ReentryVehicleClass == 2) return;
+            if (!v.ActionGroups[KSPActionGroup.RCS])
+            {
+                _aeroGripStableSec = 0f;
+                return;
+            }
+
+            EnsureAeroCtrlCached(v);
+            if (!_hasAeroCtrlSurfaces) return;
+
+            float omegaDeg = v.angularVelocity.magnitude * Mathf.Rad2Deg;
+            bool aeroSolid = (q >= 2.0 && omegaDeg < 10.0f) ||
+                             (_taemCtrl.Phase != TaemPhase.Inactive && q >= 1.2 && omegaDeg < 12.0f);
+            if (aeroSolid)
+            {
+                _aeroGripStableSec += Time.unscaledDeltaTime;
+                if (_aeroGripStableSec >= 2.0f)
+                {
+                    v.ActionGroups.SetGroup(KSPActionGroup.RCS, false);
+                    _rcsAutoDisabledThisEntry = true;
+                    _aeroGripStableSec = 0f;
+                    ScreenMessages.PostScreenMessage("AERO AUTHORITY — RCS AUTO-OFF", 3.5f, ScreenMessageStyle.UPPER_CENTER);
+                }
+            }
+            else
+            {
+                _aeroGripStableSec = Mathf.Max(0f, _aeroGripStableSec - Time.unscaledDeltaTime * 0.5f);
+            }
+        }
+
+        private void EnsureAeroCtrlCached(Vessel v)
+        {
+            if (v == null || v.Parts == null) return;
+            if (v.id == _aeroCtrlVesselId && v.Parts.Count == _aeroCtrlPartCount) return;
+
+            _aeroCtrlVesselId = v.id;
+            _aeroCtrlPartCount = v.Parts.Count;
+            _hasAeroCtrlSurfaces = false;
+
+            var parts = v.Parts;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                Part p = parts[i];
+                if (p == null || p.Modules == null) continue;
+                var mods = p.Modules;
+                for (int m = 0; m < mods.Count; m++)
+                {
+                    PartModule pm = mods[m];
+                    if (pm == null) continue;
+                    if (pm is ModuleControlSurface)
+                    {
+                        // Exclude pure airbrakes that ignore pitch/yaw/roll
+                        var cs = (ModuleControlSurface)pm;
+                        if (!(pm is ModuleAeroSurface) || !cs.ignorePitch || !cs.ignoreYaw)
+                        {
+                            _hasAeroCtrlSurfaces = true;
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        string tn = pm.GetType().Name;
+                        if (tn.IndexOf("ControlSurface", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            tn.IndexOf("StarshipFlap", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            _hasAeroCtrlSurfaces = true;
+                            return;
+                        }
+                    }
+                }
+            }
         }
 
         private void RefreshTrjButtonVisual()

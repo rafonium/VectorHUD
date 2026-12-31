@@ -47,9 +47,11 @@ namespace VectorHUD.Core
         private TwpBridge _twp;
         private FmrsBridge _fmrs;
         private SystemHeatBridge _sh;
+        private VesselSystemsBridge _sys;
         private FarBridge _far;
         private TrajectoriesBridge _trj;
         private MoarConicsBridge _mc;
+        private VesselDeltaVProvider _dv;
         private KerBridge _ker;
         private AppLauncherBridge _apps;
 
@@ -83,24 +85,46 @@ namespace VectorHUD.Core
         private bool _editMode;
         private bool _f2Hidden;
         private bool _leavingScene;
+        private float _earlySuppressUntil;
+
+        private void Awake()
+        {
+            try
+            {
+                // Run BEFORE any FMRS.Start()/OnGUI() frame so FMRS (autoactiveAtLaunch from VAB/SPH)
+                // never flashes during launchpad load! (TrajectoriesBridge is still resolved in Start()
+                // after VectorTrajectoriesController.Awake() so IsYieldingToLegacy is already initialized.)
+                _cfg = VectorHudSettings.LoadOrCreate();
+                _fmrs = new FmrsBridge();
+                if (_cfg.HideFmrsUi) _fmrs.SetStockUiHidden(true);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[VectorHUD] Early Awake suppression warning: " + ex.Message);
+            }
+        }
 
         private void Start()
         {
             try
             {
-                _cfg = VectorHudSettings.LoadOrCreate();
+                if (_cfg == null) _cfg = VectorHudSettings.LoadOrCreate();
                 _stock = new StockHudManager();
                 _mj = new MechJebBridge();
                 _asc = new MechJebAscentBridge(_mj);
                 _mnvBridge = new MechJebManeuverBridge(_mj);
                 _twp = new TwpBridge();
-                _fmrs = new FmrsBridge();
+                if (_fmrs == null) _fmrs = new FmrsBridge();
                 _sh = new SystemHeatBridge();
+                _sys = new VesselSystemsBridge();
                 _far = new FarBridge();
                 _trj = new TrajectoriesBridge();
                 _mc = new MoarConicsBridge();
-                _ker = new KerBridge(_sh, _far, _trj, _mc);
+                _dv = new VesselDeltaVProvider(_mj);
+                _ker = new KerBridge(_sh, _far, _trj, _mc, _dv);
                 _apps = new AppLauncherBridge();
+
+                _earlySuppressUntil = Time.unscaledTime + 5.0f;
 
                 _profile = IsTrackingStationScene
                     ? HudSceneProfile.TrackingStation
@@ -120,6 +144,7 @@ namespace VectorHUD.Core
                 GameEvents.OnMapExited.Add(OnMapExited);
                 GameEvents.onVesselChange.Add(OnVesselChanged);
                 GameEvents.onVesselWasModified.Add(OnVesselModified);
+                GameEvents.onStageActivate.Add(OnStageActivated);
                 GameEvents.onFlightReady.Add(OnFlightReady);
                 GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
 
@@ -160,7 +185,7 @@ namespace VectorHUD.Core
             if (!IsTrackingStationScene)
             {
                 _launchPopup = new LaunchGuidancePopup(root, _asc, _fmrs);
-                _reentryPopup = new ReentryPopup(root, _trj, _far, _cfg);
+                _reentryPopup = new ReentryPopup(root, _trj, _far, _cfg, _dv, _mc, _mnvBridge);
                 _nav = new NavControlWidget(root, _mj, _asc, _launchPopup, _trj, _reentryPopup, _cfg);
                 _reentryPopup.BindTrjGuidance(
                     () => _nav.IsTrjGuidActive,
@@ -168,20 +193,29 @@ namespace VectorHUD.Core
                     () => _nav.ToggleTrjGuidance(),
                     () => _nav.BankController,
                     () => _nav.SyncBankConfigToSolver(),
-                    () => _nav.RequestManualRollFlip());
+                    () => _nav.RequestManualRollFlip(),
+                    tab => _plannerPopup?.Open(tab),
+                    () => _nav.IsTrjGuidArmed,
+                    () => _nav.ArmAutoTrjGuidance(),
+                    () => _nav.TaemController);
                 _nav.SyncBankConfigToSolver();
                 _nav.OnTrjGuidChanged += () => _reentryPopup.RefreshGuidFooterButton();
                 _alt.BindReentryActions(
                     () => _reentryPopup.IsOpen, () => _reentryPopup.Toggle(),
                     () => _nav.IsTrjGuidActive, () => _nav.CanUseTrjGuid, () => _nav.ToggleTrjGuidance());
-                _stg = new StagingWidget(root, _fmrs);
-                _mnv = new ManeuverWidget(root, _mj, _mnvBridge, _plannerPopup, _trj, _mc);
+                _stg = new StagingWidget(root, _fmrs, _dv);
+                _mnv = new ManeuverWidget(root, _mj, _mnvBridge, _plannerPopup, _trj, _mc, _dv);
                 _plannerPopup.BindIntegrations(
                     (inc, lan) => _launchPopup?.ApplyTransferWindowTarget(inc, lan),
-                    idx => _mnv?.SelectTuneNode(idx));
-                _res = new ResourcesWidget(root, _sh);
+                    idx => _mnv?.SelectTuneNode(idx),
+                    () => _reentryPopup?.OpenOnTab(0));
+                _res = new ResourcesWidget(root, _cfg, _sh, _sys);
                 _crew = new CrewWidget(root);
-                _palette = new CommandPaletteWidget(root, _cfg, _mj);
+                _palette = new CommandPaletteWidget(root, _cfg, _mj, v =>
+                {
+                    OnWidgetVariantChanged("pinned", v);
+                    _settings?.RefreshSettingsUI();
+                });
 
                 RegisterFrame(_nav.Frame);
                 RegisterFrame(_stg.Frame);
@@ -201,7 +235,8 @@ namespace VectorHUD.Core
                 ApplyBoxOpacity,
                 OnWidgetVariantChanged,
                 ApplySceneVariantPreset,
-                _mc);
+                _mc,
+                _palette != null ? (Action)(() => _palette.TogglePalette()) : null);
 
             // Micro-profiler corner badge (hidden unless ShowProfiler == true)
             var profBg = VectorResources.CreatePanel("ProfilerBadge", root, VectorResources.PanelBg, VectorResources.Line, 1f);
@@ -217,13 +252,16 @@ namespace VectorHUD.Core
             _frames[frame.WidgetId] = frame;
             frame.OnGeometryChanged += f =>
             {
-                f.WriteLayout(_cfg.GetLayout(_profile, f.WidgetId), _cfg.MasterScale);
+                var geom = _cfg.GetGeometryEntry(_profile, f.WidgetId);
+                f.WriteLayout(geom, _cfg.MasterScale, writeVisibility: false);
+                if (_profile != HudSceneProfile.TrackingStation)
+                    _cfg.SyncMapGeometryFromFlight();
             };
             frame.OnRightClickInEditMode += f =>
             {
-                var entry = _cfg.GetLayout(_profile, f.WidgetId);
-                WidgetLayoutVariant next = VectorHudSettings.GetNextSupportedVariant(f.WidgetId, entry.Variant);
-                if (next != entry.Variant)
+                var geom = _cfg.GetGeometryEntry(_profile, f.WidgetId);
+                WidgetLayoutVariant next = VectorHudSettings.GetNextSupportedVariant(f.WidgetId, geom.Variant);
+                if (next != geom.Variant)
                 {
                     OnWidgetVariantChanged(f.WidgetId, next);
                     _settings?.RefreshSettingsUI();
@@ -236,11 +274,67 @@ namespace VectorHUD.Core
             if (_palette == null) return;
 
             _palette.RegisterBuiltIn("hud.edit", "Settings & Layout (Alt+F8)", "hud", () => _settings.ToggleSettings());
-            _palette.RegisterBuiltIn("hud.palette", "Command Palette", "hud", () => _palette.TogglePalette());
+            _palette.RegisterBuiltIn("hud.palette", "Shortcut & Macro Studio", "hud", () => _palette.TogglePalette());
+            _palette.RegisterBuiltIn("hud.strip", "Customize Pinned Strip", "hud", () => _palette.OpenStripEditor());
+            _palette.RegisterBuiltIn("hud.editmode", "HUD: Toggle Edit Mode", "hud", () => { SetEditMode(!_editMode); _settings?.RefreshSettingsUI(); }, () => _editMode);
+            _palette.RegisterBuiltIn("hud.map", "View: Toggle Map View", "hud", () => { if (MapView.MapIsEnabled) MapView.ExitMapView(); else MapView.EnterMapView(); }, () => MapView.MapIsEnabled);
             _palette.RegisterBuiltIn("hud.apps", "Mod App Launcher", "hud", () => _settings.ToggleApps());
             _palette.RegisterBuiltIn("hud.planner", "Flight Planner", "hud", () => _plannerPopup?.Toggle());
             _palette.RegisterBuiltIn("hud.transfer", "Transfer Window Planner (TWP)", "hud", () => _plannerPopup?.Toggle(2), () => _twp != null && (_twp.PhaseOverlayOn || _twp.EjectOverlayOn || _twp.OrbitOverlayOn));
             _palette.RegisterBuiltIn("hud.launch", "Launch Guidance", "hud", () => _launchPopup?.Toggle(), () => _asc != null && _asc.IsEngaged);
+
+            // Vessel Hardware & Systems 1-Click Commands
+            _palette.RegisterBuiltIn("sys.solar", "Systems: Toggle Solar Panels", "sys", () => _sys?.ToggleSolars(), () => _sys != null && _sys.SolarsExtended);
+            _palette.RegisterBuiltIn("sys.rad", "Systems: Toggle Radiators", "sys", () => _sh?.ToggleRadiators(), () => _sh != null && _sh.RadiatorsActive);
+            _palette.RegisterBuiltIn("sys.cryo", "Systems: Toggle Cryo Cooling", "sys", () => _sys?.ToggleCryoCooling(), () => _sys != null && _sys.CryoCoolingOn);
+            _palette.RegisterBuiltIn("sys.cell", "Systems: Toggle Fuel Cells", "sys", () => _sys?.ToggleFuelCells(), () => _sys != null && _sys.FuelCellsActive);
+            _palette.RegisterBuiltIn("sys.rx", "Systems: Toggle Reactors / SCRAM", "sys", () => _sh?.ToggleReactors(), () => _sh != null && _sh.ReactorsActive);
+            _palette.RegisterBuiltIn("sys.ant", "Systems: Toggle Antennas", "sys", () => _sys?.ToggleAntennas(), () => _sys != null && _sys.AntennasExtended);
+
+            // Stock Action Groups & Flight Toggles
+            RegisterActionGroupCmd("sys.sas", "Vessel: Toggle SAS", KSPActionGroup.SAS);
+            RegisterActionGroupCmd("sys.rcs", "Vessel: Toggle RCS", KSPActionGroup.RCS);
+            RegisterActionGroupCmd("sys.gear", "Vessel: Toggle Landing Gear", KSPActionGroup.Gear);
+            RegisterActionGroupCmd("sys.lights", "Vessel: Toggle Lights", KSPActionGroup.Light);
+            RegisterActionGroupCmd("sys.brakes", "Vessel: Toggle Brakes", KSPActionGroup.Brakes);
+            RegisterActionGroupCmd("sys.abort", "Vessel: ABORT", KSPActionGroup.Abort);
+            _palette.RegisterBuiltIn("sys.stage", "Vessel: Fire Next Stage", "sys", () =>
+            {
+                if (!InputLockManager.IsLocked(ControlTypes.STAGING)) KSP.UI.Screens.StageManager.ActivateNextStage();
+            });
+            KSPActionGroup[] customs =
+            {
+                KSPActionGroup.Custom01, KSPActionGroup.Custom02, KSPActionGroup.Custom03, KSPActionGroup.Custom04, KSPActionGroup.Custom05,
+                KSPActionGroup.Custom06, KSPActionGroup.Custom07, KSPActionGroup.Custom08, KSPActionGroup.Custom09, KSPActionGroup.Custom10
+            };
+            for (int ag = 0; ag < customs.Length; ag++)
+                RegisterActionGroupCmd("sys.ag" + (ag + 1), "Action Group " + (ag + 1), customs[ag]);
+
+            // Time Warp Quick Controls
+            _palette.RegisterBuiltIn("sys.warp1x", "Warp: Kill Time Warp (1x)", "sys", () => { if (TimeWarp.fetch != null) TimeWarp.SetRate(0, false); });
+            _palette.RegisterBuiltIn("sys.warpap", "Warp: To Apoapsis (AP)", "sys", () =>
+            {
+                Vessel v = FlightGlobals.ActiveVessel;
+                if (TimeWarp.fetch != null && v?.orbit != null && v.orbit.eccentricity < 1.0 && v.orbit.timeToAp > 10.0)
+                    TimeWarp.fetch.WarpTo(Planetarium.GetUniversalTime() + v.orbit.timeToAp - 15.0);
+            });
+            _palette.RegisterBuiltIn("sys.warppe", "Warp: To Periapsis (PE)", "sys", () =>
+            {
+                Vessel v = FlightGlobals.ActiveVessel;
+                if (TimeWarp.fetch != null && v?.orbit != null && v.orbit.timeToPe > 10.0)
+                    TimeWarp.fetch.WarpTo(Planetarium.GetUniversalTime() + v.orbit.timeToPe - 15.0);
+            });
+            _palette.RegisterBuiltIn("sys.warpnode", "Warp: To Next Maneuver Node", "sys", () =>
+            {
+                Vessel v = FlightGlobals.ActiveVessel;
+                var nodes = v?.patchedConicSolver?.maneuverNodes;
+                if (TimeWarp.fetch != null && nodes != null && nodes.Count > 0 && nodes[0] != null)
+                {
+                    double ut = nodes[0].UT - 60.0;
+                    if (ut > Planetarium.GetUniversalTime() + 5.0) TimeWarp.fetch.WarpTo(ut);
+                }
+            });
+            _palette.RegisterBuiltIn("sys.pause", "Game: Toggle Pause", "sys", () => { if (HighLogic.LoadedSceneIsFlight) FlightDriver.SetPause(!FlightDriver.Pause); }, () => FlightDriver.Pause);
             _palette.RegisterBuiltIn("act.launch.engage", "Launch: Engage / Disengage", "act", () => _asc?.ToggleEngage(FlightGlobals.ActiveVessel), () => _asc != null && _asc.IsEngaged);
             _palette.RegisterBuiltIn("act.execnode", "Execute Next Node", "act", () => _mnv?.ToggleExecNode(), () => _mj.IsNodeExecuting());
             _palette.RegisterBuiltIn("act.execall", "Execute All Nodes", "act", () => _mnv?.ExecuteAllNodes(), () => _mj.IsNodeExecuting());
@@ -303,6 +397,13 @@ namespace VectorHUD.Core
                 Vessel v = FlightGlobals.ActiveVessel;
                 if (v != null) _mj.ApplyGuidance(v, GuidanceCommand.Hold, FlightGlobals.speedDisplayMode, preferStockSas: _cfg.UseStockSasForGuidance);
             });
+            _palette.RegisterBuiltIn("act.recover", "Recover Vessel", "act",
+                () => AltimetryWidget.TryRecoverActiveVessel(),
+                () => AltimetryWidget.CanRecoverVessel(FlightGlobals.ActiveVessel));
+            _palette.RegisterBuiltIn("act.ksc", "Return to Space Center (KSC)", "act",
+                () => AltimetryWidget.TryReturnToSpaceCenter());
+            _palette.RegisterBuiltIn("act.track", "Go to Tracking Station", "act",
+                () => AltimetryWidget.TryGoToTrackingStation());
 
             _palette.RebuildCatalog();
         }
@@ -325,8 +426,10 @@ namespace VectorHUD.Core
 
             // Continuously guard against KSP UIPanelTransition / KER SectionWindow / FMRS / Legacy Trajectories / TWP / MoarConics re-enabling hidden UI
             _stock?.Enforce(_cfg, _mj, _fmrs, _trj, _far, _twp, _mc);
-            if (_trj != null && _trj.Backend == TrajectoryBackendKind.LegacyTrajectories)
+            if (_trj != null && (_cfg.HideTrajectoriesUi || _cfg.HideStockNavBall))
                 _trj.EnforceLegacyUiHidden(_cfg.HideTrajectoriesUi, _cfg.HideStockNavBall);
+            if (_fmrs != null && _cfg.HideFmrsUi && Time.unscaledTime < _earlySuppressUntil)
+                _fmrs.SetStockUiHidden(true);
 
             if (_f2Hidden) return;
 
@@ -399,11 +502,13 @@ namespace VectorHUD.Core
 
         private void OnWidgetVariantChanged(string widgetId, WidgetLayoutVariant variant)
         {
-            var entry = _cfg.GetLayout(_profile, widgetId);
-            entry.Variant = VectorHudSettings.SanitizeVariant(widgetId, variant);
-            ApplyWidgetVariant(widgetId, entry.Variant);
+            var geom = _cfg.GetGeometryEntry(_profile, widgetId);
+            geom.Variant = VectorHudSettings.SanitizeVariant(widgetId, variant);
+            ApplyWidgetVariant(widgetId, geom.Variant);
             if (_frames.TryGetValue(widgetId, out WidgetFrame frame))
-                frame.WriteLayout(entry, _cfg.MasterScale);
+                frame.WriteLayout(geom, _cfg.MasterScale, writeVisibility: false);
+            if (_profile != HudSceneProfile.TrackingStation)
+                _cfg.SyncMapGeometryFromFlight();
             _cfg.SaveAll();
         }
 
@@ -411,11 +516,13 @@ namespace VectorHUD.Core
         {
             foreach (var kv in _frames)
             {
-                var entry = _cfg.GetLayout(_profile, kv.Key);
-                entry.Variant = VectorHudSettings.ResolveBatchPresetVariant(kv.Key, preset);
-                ApplyWidgetVariant(kv.Key, entry.Variant);
-                kv.Value.WriteLayout(entry, _cfg.MasterScale);
+                var geom = _cfg.GetGeometryEntry(_profile, kv.Key);
+                geom.Variant = VectorHudSettings.ResolveBatchPresetVariant(kv.Key, preset);
+                ApplyWidgetVariant(kv.Key, geom.Variant);
+                kv.Value.WriteLayout(geom, _cfg.MasterScale, writeVisibility: false);
             }
+            if (_profile != HudSceneProfile.TrackingStation)
+                _cfg.SyncMapGeometryFromFlight();
             _cfg.SaveAll();
         }
 
@@ -424,10 +531,11 @@ namespace VectorHUD.Core
             _profile = profile;
             foreach (var kv in _frames)
             {
-                var entry = _cfg.GetLayout(profile, kv.Key);
-                entry.Variant = VectorHudSettings.SanitizeVariant(kv.Key, entry.Variant);
-                ApplyWidgetVariant(kv.Key, entry.Variant);
-                kv.Value.ApplyLayout(entry, _cfg.MasterScale);
+                var geom = _cfg.GetGeometryEntry(profile, kv.Key);
+                bool vis = _cfg.IsWidgetVisible(profile, kv.Key);
+                geom.Variant = VectorHudSettings.SanitizeVariant(kv.Key, geom.Variant);
+                ApplyWidgetVariant(kv.Key, geom.Variant);
+                kv.Value.ApplyLayout(geom, _cfg.MasterScale, visibleOverride: vis);
             }
         }
 
@@ -437,13 +545,27 @@ namespace VectorHUD.Core
             foreach (var kv in _frames)
             {
                 if (kv.Value != null && kv.Value.gameObject != null)
-                    kv.Value.WriteLayout(_cfg.GetLayout(_profile, kv.Key), _cfg.MasterScale);
+                {
+                    var geom = _cfg.GetGeometryEntry(_profile, kv.Key);
+                    kv.Value.WriteLayout(geom, _cfg.MasterScale, writeVisibility: false);
+                }
             }
+            if (_profile != HudSceneProfile.TrackingStation)
+                _cfg.SyncMapGeometryFromFlight();
         }
 
         private void ResetActiveLayout()
         {
-            _cfg.ApplyDefaultLayout(_profile);
+            if (_profile == HudSceneProfile.TrackingStation)
+            {
+                _cfg.ApplyDefaultLayout(HudSceneProfile.TrackingStation);
+            }
+            else
+            {
+                // Shared Flight <-> MapView geometry reset; preserves/resets MapView visibility cleanly
+                _cfg.ApplyDefaultLayout(HudSceneProfile.Flight);
+                _cfg.ApplyDefaultLayout(HudSceneProfile.MapView);
+            }
             ApplyProfileLayout(_profile);
             _cfg.SaveAll();
         }
@@ -464,11 +586,26 @@ namespace VectorHUD.Core
             _alt?.SetBoxOpacity(opacity);
         }
 
+        private void RegisterActionGroupCmd(string id, string label, KSPActionGroup group)
+        {
+            _palette.RegisterBuiltIn(id, label, "sys", () =>
+            {
+                Vessel v = FlightGlobals.ActiveVessel;
+                if (v != null && v.ActionGroups != null) v.ActionGroups.ToggleGroup(group);
+            }, () =>
+            {
+                Vessel v = FlightGlobals.ActiveVessel;
+                return v != null && v.ActionGroups != null && v.ActionGroups[group];
+            });
+        }
+
         private void BindActiveVessel(Vessel v)
         {
             if (IsTrackingStationScene || v == null) return;
             _mj.BindVessel(v);
             _sh.BindVessel(v);
+            _sys?.BindVessel(v);
+            _dv?.BindVessel(v);
             _res?.MarkDirty();
             _palette?.RebuildCatalog();
         }
@@ -483,6 +620,9 @@ namespace VectorHUD.Core
         {
             _f2Hidden = false;
             if (_canvasGo != null) _canvasGo.SetActive(true);
+            // FMRS.ShowUI() resets FMRS_Core.HideFMRSUI = false on every GameEvents.onShowUI (including launchpad ready & F2);
+            // immediately re-apply suppression on the exact same callback so zero frames leak!
+            _stock?.Apply(_cfg, _mj, _fmrs, _trj, _far, _twp, _mc);
         }
 
         private void OnMapEntered()
@@ -513,8 +653,15 @@ namespace VectorHUD.Core
             if (v == FlightGlobals.ActiveVessel)
             {
                 _sh?.BindVessel(v);
+                _sys?.BindVessel(v);
+                _dv?.MarkDirty();
                 _res?.MarkDirty();
             }
+        }
+
+        private void OnStageActivated(int stage)
+        {
+            _dv?.MarkDirty();
         }
 
         private void OnSceneLoadRequested(GameScenes nextScene)
@@ -537,6 +684,7 @@ namespace VectorHUD.Core
             GameEvents.OnMapExited.Remove(OnMapExited);
             GameEvents.onVesselChange.Remove(OnVesselChanged);
             GameEvents.onVesselWasModified.Remove(OnVesselModified);
+            GameEvents.onStageActivate.Remove(OnStageActivated);
             GameEvents.onFlightReady.Remove(OnFlightReady);
             GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
 

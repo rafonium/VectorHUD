@@ -51,6 +51,17 @@ namespace VectorHUD.Widgets
         private Action _onToggleTrjGuid;
         private float _boxOpacity = 1f;
 
+        // Context Auto-Hide Surface / Recovery Mini-Bar (mutually exclusive with ReentryMiniBar: shows when LANDED/SPLASHED & stopped!)
+        private VectorRectGraphic _surfBarBg, _surfDot, _surfPrimBg, _surfKscBg, _surfCloseBg;
+        private TextMeshProUGUI _surfStatusLbl, _surfPrimLbl, _surfKscLbl, _surfCloseLbl;
+        private bool _surfDismissed;
+        private Guid _surfVesselId;
+        private bool _surfCanRecover;
+        private float _recoverConfirmUntil;
+        private bool _lastSurfRecoverMode;
+        private bool _lastSurfConfirming;
+        private bool _surfVisualInit;
+
         // Customizer Popup
         private PopupFrame _cfgPopup;
         private RectTransform _catContent, _actContent;
@@ -73,6 +84,7 @@ namespace VectorHUD.Widgets
             Frame = WidgetFrame.Create("altimetry", canvasRoot, 352f, 94f, 164f);
             BuildCore();
             BuildReentryMiniBar();
+            BuildSurfaceMiniBar();
             BuildExtendedWing();
             BuildCustomizerPopup(canvasRoot);
             SyncSlotLabels();
@@ -191,16 +203,35 @@ namespace VectorHUD.Widgets
         public void SetBoxOpacity(float opacity)
         {
             _boxOpacity = Mathf.Clamp01(opacity);
-            if (_reentryBarBg == null) return;
+            if (_reentryBarBg != null)
+            {
+                Color fill = new Color(VectorResources.PanelBg.r, VectorResources.PanelBg.g, VectorResources.PanelBg.b, VectorResources.PanelBg.a * _boxOpacity);
+                Color border = _boxOpacity <= 0.01f
+                    ? Color.clear
+                    : new Color(VectorResources.Amber.r, VectorResources.Amber.g, VectorResources.Amber.b, 0.55f * Mathf.Lerp(0.35f, 1f, _boxOpacity));
+                if (_reentryBarBg.FillColor != fill || _reentryBarBg.BorderColor != border)
+                {
+                    _reentryBarBg.FillColor = fill;
+                    _reentryBarBg.BorderColor = border;
+                    _reentryBarBg.SetVerticesDirty();
+                }
+            }
+            ApplySurfaceBarOpacity();
+        }
+
+        private void ApplySurfaceBarOpacity()
+        {
+            if (_surfBarBg == null) return;
+            Color accent = _surfCanRecover ? VectorResources.Ok : VectorResources.Accent;
             Color fill = new Color(VectorResources.PanelBg.r, VectorResources.PanelBg.g, VectorResources.PanelBg.b, VectorResources.PanelBg.a * _boxOpacity);
             Color border = _boxOpacity <= 0.01f
                 ? Color.clear
-                : new Color(VectorResources.Amber.r, VectorResources.Amber.g, VectorResources.Amber.b, 0.55f * Mathf.Lerp(0.35f, 1f, _boxOpacity));
-            if (_reentryBarBg.FillColor != fill || _reentryBarBg.BorderColor != border)
+                : new Color(accent.r, accent.g, accent.b, 0.55f * Mathf.Lerp(0.35f, 1f, _boxOpacity));
+            if (_surfBarBg.FillColor != fill || _surfBarBg.BorderColor != border)
             {
-                _reentryBarBg.FillColor = fill;
-                _reentryBarBg.BorderColor = border;
-                _reentryBarBg.SetVerticesDirty();
+                _surfBarBg.FillColor = fill;
+                _surfBarBg.BorderColor = border;
+                _surfBarBg.SetVerticesDirty();
             }
         }
 
@@ -236,6 +267,185 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_reentryTrjBg.rectTransform, 310f, 3f, 36f, 14f);
 
             _reentryBarBg.gameObject.SetActive(false);
+        }
+
+        private void BuildSurfaceMiniBar()
+        {
+            // Anchored directly below Altimetry core (exact sibling of ReentryMiniBar: 0px core shift, 0px dead space when hidden!)
+            _surfBarBg = VectorResources.CreatePanel("SurfaceRecoveryBar", Frame.transform,
+                VectorResources.PanelBg, new Color(VectorResources.Ok.r, VectorResources.Ok.g, VectorResources.Ok.b, 0.55f), 1f, true);
+            RectTransform rt = _surfBarBg.rectTransform;
+            rt.anchorMin = new Vector2(0f, 0f);
+            rt.anchorMax = new Vector2(1f, 0f);
+            rt.pivot = new Vector2(0.5f, 1f);
+            rt.anchoredPosition = new Vector2(0f, -2f);
+            rt.sizeDelta = new Vector2(0f, 22f);
+
+            _surfDot = VectorResources.CreatePanel("SDot", _surfBarBg.transform, VectorResources.Ok, Color.clear, 0f);
+            _surfStatusLbl = VectorResources.CreateText("SStat", _surfBarBg.transform, "LANDED", 7.8f, VectorResources.Fg, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+
+            VectorResources.CreateButton("SPrim", _surfBarBg.transform, "RECOVER", 7.2f, OnSurfacePrimaryClick, out _surfPrimBg, out _surfPrimLbl);
+            VectorResources.CreateButton("SKsc", _surfBarBg.transform, "KSC", 7.2f, () => TryReturnToSpaceCenter(), out _surfKscBg, out _surfKscLbl);
+            VectorResources.SetButtonStyle(_surfKscBg, _surfKscLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
+
+            VectorResources.CreateButton("SClose", _surfBarBg.transform, "×", 8.8f, () =>
+            {
+                _surfDismissed = true;
+                _recoverConfirmUntil = 0f;
+                if (_surfBarBg != null) _surfBarBg.gameObject.SetActive(false);
+            }, out _surfCloseBg, out _surfCloseLbl);
+            VectorResources.SetButtonStyle(_surfCloseBg, _surfCloseLbl, Color.clear, Color.clear, VectorResources.FgMuted);
+
+            LayoutSurfaceMiniBar();
+            _surfBarBg.gameObject.SetActive(false);
+        }
+
+        private void OnSurfacePrimaryClick()
+        {
+            if (_surfCanRecover)
+            {
+                float now = Time.unscaledTime;
+                if (now <= _recoverConfirmUntil)
+                {
+                    _recoverConfirmUntil = 0f;
+                    TryRecoverActiveVessel();
+                }
+                else
+                {
+                    _recoverConfirmUntil = now + 3.5f;
+                    UpdateSurfacePrimaryButtonStyle(true);
+                }
+            }
+            else
+            {
+                TryGoToTrackingStation();
+            }
+        }
+
+        private void UpdateSurfacePrimaryButtonStyle(bool confirming)
+        {
+            bool slim = _variant == WidgetLayoutVariant.VerticalSlim;
+            if (_surfCanRecover)
+            {
+                if (confirming)
+                {
+                    _surfPrimLbl.text = slim ? "SURE?" : "CONFIRM?";
+                    VectorResources.SetButtonStyle(_surfPrimBg, _surfPrimLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
+                }
+                else
+                {
+                    _surfPrimLbl.text = slim ? "REC" : "RECOVER";
+                    VectorResources.SetButtonStyle(_surfPrimBg, _surfPrimLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
+                }
+            }
+            else
+            {
+                _surfPrimLbl.text = slim ? "TRK" : "TRACKING";
+                VectorResources.SetButtonStyle(_surfPrimBg, _surfPrimLbl, VectorResources.Surface1, VectorResources.LineStrong, VectorResources.Fg2);
+            }
+            _lastSurfRecoverMode = _surfCanRecover;
+            _lastSurfConfirming = confirming;
+            _surfVisualInit = true;
+        }
+
+        public static bool CanRecoverVessel(Vessel v)
+        {
+            if (v == null || !v.LandedOrSplashed || v.mainBody == null || !v.mainBody.isHomeWorld) return false;
+            if (v.horizontalSrfSpeed >= 0.35 || FlightDriver.Pause) return false;
+            if (HighLogic.CurrentGame == null || !HighLogic.CurrentGame.Parameters.Flight.CanLeaveToSpaceCenter) return false;
+            if (HighLogic.CurrentGame.Mode == Game.Modes.MISSION && IsMissionRecoveryPrevented()) return false;
+            return v.IsClearToSave() == ClearToSaveStatus.CLEAR;
+        }
+
+        private static bool _missionParamResolved;
+        private static Type _tMissionParamsGeneral;
+        private static System.Reflection.FieldInfo _fPreventRecovery;
+
+        private static bool IsMissionRecoveryPrevented()
+        {
+            try
+            {
+                if (!_missionParamResolved)
+                {
+                    _missionParamResolved = true;
+                    _tMissionParamsGeneral = typeof(Game).Assembly.GetType("Expansions.Missions.MissionParamsGeneral");
+                    if (_tMissionParamsGeneral != null)
+                        _fPreventRecovery = _tMissionParamsGeneral.GetField("preventVesselRecovery",
+                            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                }
+                if (_tMissionParamsGeneral == null || _fPreventRecovery == null) return false;
+                object mp = HighLogic.CurrentGame.Parameters.CustomParams(_tMissionParamsGeneral);
+                return mp != null && (bool)_fPreventRecovery.GetValue(mp);
+            }
+            catch { return false; }
+        }
+
+        public static void TryRecoverActiveVessel()
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (v == null) return;
+            if (!v.LandedOrSplashed || v.mainBody == null || !v.mainBody.isHomeWorld)
+            {
+                ScreenMessages.PostScreenMessage("Vessel must be landed/splashed on homeworld to recover.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+            if (v.horizontalSrfSpeed >= 0.35)
+            {
+                ScreenMessages.PostScreenMessage("Stop moving before recovering vessel.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+            if (HighLogic.CurrentGame == null || !HighLogic.CurrentGame.Parameters.Flight.CanLeaveToSpaceCenter)
+            {
+                ScreenMessages.PostScreenMessage("Vessel recovery is disabled in current game mode.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+            ClearToSaveStatus status = FlightGlobals.ClearToSave();
+            if (status == ClearToSaveStatus.CLEAR)
+            {
+                GameEvents.OnVesselRecoveryRequested.Fire(v);
+            }
+            else
+            {
+                ScreenMessages.PostScreenMessage(FlightGlobals.GetNotClearToSaveStatusReason(status, "recover vessel"), 3f, ScreenMessageStyle.UPPER_CENTER);
+            }
+        }
+
+        public static void TryReturnToSpaceCenter()
+        {
+            if (HighLogic.CurrentGame == null || !HighLogic.CurrentGame.Parameters.Flight.CanLeaveToSpaceCenter)
+            {
+                ScreenMessages.PostScreenMessage("Returning to Space Center is disabled in current game mode.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+            ClearToSaveStatus status = FlightGlobals.ClearToSave();
+            if (status == ClearToSaveStatus.CLEAR)
+            {
+                GamePersistence.SaveGame("persistent", HighLogic.SaveFolder, SaveMode.OVERWRITE);
+                HighLogic.LoadScene(GameScenes.SPACECENTER);
+            }
+            else
+            {
+                ScreenMessages.PostScreenMessage(FlightGlobals.GetNotClearToSaveStatusReason(status, "return to Space Center"), 3f, ScreenMessageStyle.UPPER_CENTER);
+            }
+        }
+
+        public static void TryGoToTrackingStation()
+        {
+            if (HighLogic.CurrentGame == null || !HighLogic.CurrentGame.Parameters.Flight.CanLeaveToTrackingStation)
+            {
+                ScreenMessages.PostScreenMessage("Switching to Tracking Station is disabled in current game mode.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+            ClearToSaveStatus status = FlightGlobals.ClearToSave();
+            if (status == ClearToSaveStatus.CLEAR)
+            {
+                GamePersistence.SaveGame("persistent", HighLogic.SaveFolder, SaveMode.OVERWRITE);
+                HighLogic.LoadScene(GameScenes.TRACKSTATION);
+            }
+            else
+            {
+                ScreenMessages.PostScreenMessage(FlightGlobals.GetNotClearToSaveStatusReason(status, "switch to Tracking Station"), 3f, ScreenMessageStyle.UPPER_CENTER);
+            }
         }
 
         private void BuildExtendedWing()
@@ -360,6 +570,7 @@ namespace VectorHUD.Widgets
 
             ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
             LayoutReentryMiniBar();
+            LayoutSurfaceMiniBar();
         }
 
         private void LayoutDefault()
@@ -606,13 +817,86 @@ namespace VectorHUD.Widgets
             }
         }
 
+        private void LayoutSurfaceMiniBar()
+        {
+            if (_surfBarBg == null) return;
+            RectTransform rt = _surfBarBg.rectTransform;
+
+            if (_variant == WidgetLayoutVariant.Vertical)
+            {
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(1f, 0f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -2f);
+                rt.sizeDelta = new Vector2(0f, 38f);
+
+                VectorResources.SetTopLeft(_surfDot.rectTransform, 6f, 6f, 6f, 6f);
+                VectorResources.SetTopLeft(_surfStatusLbl.rectTransform, 16f, 2f, 156f, 15f);
+                VectorResources.SetTopLeft(_surfCloseBg.rectTransform, 176f, 2f, 15f, 15f);
+
+                VectorResources.SetTopLeft(_surfPrimBg.rectTransform, 6f, 19f, 94f, 16f);
+                VectorResources.SetTopLeft(_surfKscBg.rectTransform, 104f, 19f, 86f, 16f);
+            }
+            else if (_variant == WidgetLayoutVariant.VerticalSlim)
+            {
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(1f, 0f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -2f);
+                rt.sizeDelta = new Vector2(0f, 38f);
+
+                VectorResources.SetTopLeft(_surfDot.rectTransform, 5f, 6f, 6f, 6f);
+                VectorResources.SetTopLeft(_surfStatusLbl.rectTransform, 14f, 2f, 92f, 15f);
+                VectorResources.SetTopLeft(_surfCloseBg.rectTransform, 109f, 2f, 14f, 15f);
+
+                VectorResources.SetTopLeft(_surfPrimBg.rectTransform, 5f, 19f, 60f, 16f);
+                VectorResources.SetTopLeft(_surfKscBg.rectTransform, 68f, 19f, 55f, 16f);
+            }
+            else if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
+                bool avoidRightWing = Frame.IsWingOpen && !Frame.IsWingFlippedUp;
+                float barW = avoidRightWing ? 470f : 640f;
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(0f, 0f);
+                rt.pivot = new Vector2(0f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -2f);
+                rt.sizeDelta = new Vector2(barW, 22f);
+
+                VectorResources.SetTopLeft(_surfDot.rectTransform, 6f, 8f, 6f, 6f);
+                VectorResources.SetTopLeft(_surfStatusLbl.rectTransform, 16f, 2f, barW - 186f, 18f);
+                VectorResources.SetTopLeft(_surfPrimBg.rectTransform, barW - 166f, 3f, 76f, 16f);
+                VectorResources.SetTopLeft(_surfKscBg.rectTransform, barW - 86f, 3f, 62f, 16f);
+                VectorResources.SetTopLeft(_surfCloseBg.rectTransform, barW - 20f, 3f, 15f, 16f);
+            }
+            else
+            {
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(1f, 0f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -2f);
+                rt.sizeDelta = new Vector2(0f, 22f);
+
+                VectorResources.SetTopLeft(_surfDot.rectTransform, 6f, 8f, 6f, 6f);
+                VectorResources.SetTopLeft(_surfStatusLbl.rectTransform, 16f, 2f, 166f, 18f);
+                VectorResources.SetTopLeft(_surfPrimBg.rectTransform, 186f, 3f, 74f, 16f);
+                VectorResources.SetTopLeft(_surfKscBg.rectTransform, 264f, 3f, 64f, 16f);
+                VectorResources.SetTopLeft(_surfCloseBg.rectTransform, 332f, 3f, 15f, 16f);
+            }
+
+            if (_surfVisualInit)
+                UpdateSurfacePrimaryButtonStyle(Time.unscaledTime <= _recoverConfirmUntil);
+        }
+
         private void ToggleExtendedWing()
         {
             bool next = !Frame.IsWingOpen;
             Frame.SetWingOpen(next);
             UpdateExtToggleVisual();
             if (_variant == WidgetLayoutVariant.HorizontalSlim)
+            {
                 LayoutReentryMiniBar();
+                LayoutSurfaceMiniBar();
+            }
         }
 
         private void ApplySideLayout(bool flipped)
@@ -622,6 +906,7 @@ namespace VectorHUD.Widgets
                 VectorResources.SetTopLeft(_coreInnerRt, 0f, 0f, 620f, 48f);
                 VectorResources.SetTopLeft(_extBtnBg.rectTransform, 622f, 5f, 14f, 38f);
                 LayoutReentryMiniBar();
+                LayoutSurfaceMiniBar();
             }
             else if (_variant == WidgetLayoutVariant.Vertical)
             {
@@ -983,6 +1268,82 @@ namespace VectorHUD.Widgets
             }
 
             UpdateReentryMiniBar(vessel, obt, isTrackingStation);
+            UpdateSurfaceMiniBar(vessel, isTrackingStation);
+        }
+
+        private void UpdateSurfaceMiniBar(Vessel vessel, bool isTrackingStation)
+        {
+            if (_surfBarBg == null) return;
+
+            if (vessel == null || isTrackingStation)
+            {
+                if (_surfBarBg.gameObject.activeSelf) _surfBarBg.gameObject.SetActive(false);
+                return;
+            }
+
+            // Reset temporary dismiss on vessel change or liftoff
+            if (vessel.id != _surfVesselId)
+            {
+                _surfVesselId = vessel.id;
+                _surfDismissed = false;
+                _recoverConfirmUntil = 0f;
+            }
+            if (!vessel.LandedOrSplashed)
+            {
+                _surfDismissed = false;
+                _recoverConfirmUntil = 0f;
+            }
+
+            // Auto-show ONLY after landing/splashing (keeps PRELAUNCH on launchpad clean!) once stopped (< 0.5 m/s)
+            bool landedAfterFlight = vessel.situation == Vessel.Situations.LANDED || vessel.situation == Vessel.Situations.SPLASHED;
+            bool canLeaveKsc = HighLogic.CurrentGame != null && HighLogic.CurrentGame.Parameters.Flight.CanLeaveToSpaceCenter;
+            bool show = landedAfterFlight && !_surfDismissed && !Frame.IsEditMode && !FlightDriver.Pause &&
+                        canLeaveKsc && vessel.srfSpeed < 0.5 &&
+                        (_reentryBarBg == null || !_reentryBarBg.gameObject.activeSelf);
+
+            if (_surfBarBg.gameObject.activeSelf != show)
+            {
+                _surfBarBg.gameObject.SetActive(show);
+                if (!show) _recoverConfirmUntil = 0f;
+            }
+            if (!show) return;
+
+            bool canRec = CanRecoverVessel(vessel);
+            if (!_surfVisualInit || canRec != _surfCanRecover)
+            {
+                _surfCanRecover = canRec;
+                _recoverConfirmUntil = 0f;
+                ApplySurfaceBarOpacity();
+                Color dotCol = canRec ? VectorResources.Ok : VectorResources.Accent;
+                if (_surfDot.FillColor != dotCol)
+                {
+                    _surfDot.FillColor = dotCol;
+                    _surfDot.SetVerticesDirty();
+                }
+            }
+
+            bool confirming = _surfCanRecover && Time.unscaledTime <= _recoverConfirmUntil;
+            if (!_surfVisualInit || _lastSurfRecoverMode != _surfCanRecover || _lastSurfConfirming != confirming)
+                UpdateSurfacePrimaryButtonStyle(confirming);
+
+            // Hide Tracking button on non-home bodies if Tracking Station exit is disabled
+            bool showPrim = _surfCanRecover || (HighLogic.CurrentGame != null && HighLogic.CurrentGame.Parameters.Flight.CanLeaveToTrackingStation);
+            if (_surfPrimBg.gameObject.activeSelf != showPrim)
+                _surfPrimBg.gameObject.SetActive(showPrim);
+
+            _fmt.Clear();
+            _fmt.Append(vessel.situation == Vessel.Situations.SPLASHED ? "SPLASHED" : "LANDED");
+            if (_variant != WidgetLayoutVariant.VerticalSlim && vessel.mainBody != null)
+            {
+                string bodyName = vessel.mainBody.displayName;
+                if (!string.IsNullOrEmpty(bodyName))
+                {
+                    _fmt.Append(" · ");
+                    for (int i = 0; i < bodyName.Length && bodyName[i] != '^'; i++)
+                        _fmt.Append(char.ToUpperInvariant(bodyName[i]));
+                }
+            }
+            _fmt.Commit(_surfStatusLbl);
         }
 
         private void UpdateReentryMiniBar(Vessel vessel, Orbit obt, bool isTrackingStation)

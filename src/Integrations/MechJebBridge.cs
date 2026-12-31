@@ -42,6 +42,14 @@ namespace VectorHUD.Integrations
         internal object ActiveCore => _activeCore;
         internal Assembly MechJebAssembly => _mjAssembly;
 
+        internal object GetComputerModule(string moduleName)
+        {
+            if (_activeCore == null || _mGetCompModByName == null || string.IsNullOrEmpty(moduleName))
+                return null;
+            try { return _mGetCompModByName.Invoke(_activeCore, new object[] { moduleName }); }
+            catch { return null; }
+        }
+
         private Assembly _mjAssembly;
         private Type _tCore;
         private Type _tSmartAss;

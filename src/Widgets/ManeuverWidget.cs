@@ -27,6 +27,7 @@ namespace VectorHUD.Widgets
         private readonly FlightPlannerPopup _planner;
         private readonly TrajectoriesBridge _trj;
         private readonly MoarConicsBridge _mc;
+        private readonly VesselDeltaVProvider _dv;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(48);
 
         // Section 1
@@ -67,19 +68,22 @@ namespace VectorHUD.Widgets
             MechJebManeuverBridge mnvBridge,
             FlightPlannerPopup planner,
             TrajectoriesBridge trj = null,
-            MoarConicsBridge mc = null)
+            MoarConicsBridge mc = null,
+            VesselDeltaVProvider dv = null)
         {
             _mj = mj;
             _mnvBridge = mnvBridge;
             _planner = planner;
             _trj = trj;
             _mc = mc;
+            _dv = dv;
             Frame = WidgetFrame.Create("maneuver", canvasRoot, 303f, 118f, 172f);
             BuildSection1();
             BuildSection2();
             BuildTuneWing();
             SetAtmoMode(0);
             Frame.OnWingSideChanged += ApplySideLayout;
+            Frame.OnGeometryChanged += _ => ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
             ApplySideLayout(Frame.IsWingFlippedLeft);
         }
 
@@ -567,7 +571,7 @@ namespace VectorHUD.Widgets
             if (!hasNode && Frame.IsWingOpen) SetTuneOpen(false);
 
             GetCoreDimensions(hasNode, out float w, out float h);
-            Frame.SetCoreSize(w, h, false);
+            Frame.SetCoreSize(w, h, anchorRightEdge: Frame.IsRightHalfOfScreen, anchorBottomEdge: Frame.IsBottomHalfOfScreen);
 
             switch (_variant)
             {
@@ -839,28 +843,78 @@ namespace VectorHUD.Widgets
             var seamRt = _nodeSeamObj.GetComponent<RectTransform>();
             var slRt = _stepSlider.GetComponent<RectTransform>();
             bool horizLeft = Frame.WingAxis == WingDockAxis.Horizontal && Frame.IsWingFlippedLeft;
+            bool growLeft = Frame.IsRightHalfOfScreen || horizLeft;
+            bool growUp = Frame.IsBottomHalfOfScreen;
 
             if (_variant == WidgetLayoutVariant.HorizontalSlim)
             {
-                VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 224f, 58f);
-                VectorResources.SetTopLeft(seamRt, 224f, 0f, 1f, 58f);
-                VectorResources.SetTopLeft(nodeRt, 225f, 0f, 267f, 58f);
+                if (growLeft)
+                {
+                    if (_lastHasNode)
+                    {
+                        VectorResources.SetTopLeft(nodeRt, 0f, 0f, 267f, 58f);
+                        VectorResources.SetTopLeft(seamRt, 267f, 0f, 1f, 58f);
+                        VectorResources.SetTopLeft(_sec1Rt, 268f, 0f, 224f, 58f);
+                    }
+                    else
+                    {
+                        VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 224f, 58f);
+                    }
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 224f, 58f);
+                    VectorResources.SetTopLeft(seamRt, 224f, 0f, 1f, 58f);
+                    VectorResources.SetTopLeft(nodeRt, 225f, 0f, 267f, 58f);
+                }
             }
             else if (_variant == WidgetLayoutVariant.Vertical)
             {
-                VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 166f, 106f);
-                VectorResources.SetTopLeft(seamRt, 0f, 106f, 166f, 1f);
-                VectorResources.SetTopLeft(nodeRt, 0f, 107f, 166f, 117f);
+                if (growUp)
+                {
+                    if (_lastHasNode)
+                    {
+                        VectorResources.SetTopLeft(nodeRt, 0f, 0f, 166f, 117f);
+                        VectorResources.SetTopLeft(seamRt, 0f, 117f, 166f, 1f);
+                        VectorResources.SetTopLeft(_sec1Rt, 0f, 118f, 166f, 106f);
+                    }
+                    else
+                    {
+                        VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 166f, 106f);
+                    }
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 166f, 106f);
+                    VectorResources.SetTopLeft(seamRt, 0f, 106f, 166f, 1f);
+                    VectorResources.SetTopLeft(nodeRt, 0f, 107f, 166f, 117f);
+                }
             }
             else if (_variant == WidgetLayoutVariant.VerticalSlim)
             {
-                VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 124f, 118f);
-                VectorResources.SetTopLeft(seamRt, 0f, 118f, 124f, 1f);
-                VectorResources.SetTopLeft(nodeRt, 0f, 119f, 124f, 139f);
+                if (growUp)
+                {
+                    if (_lastHasNode)
+                    {
+                        VectorResources.SetTopLeft(nodeRt, 0f, 0f, 124f, 139f);
+                        VectorResources.SetTopLeft(seamRt, 0f, 139f, 124f, 1f);
+                        VectorResources.SetTopLeft(_sec1Rt, 0f, 140f, 124f, 118f);
+                    }
+                    else
+                    {
+                        VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 124f, 118f);
+                    }
+                }
+                else
+                {
+                    VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 124f, 118f);
+                    VectorResources.SetTopLeft(seamRt, 0f, 118f, 124f, 1f);
+                    VectorResources.SetTopLeft(nodeRt, 0f, 119f, 124f, 139f);
+                }
             }
             else
             {
-                if (horizLeft)
+                if (growLeft)
                 {
                     if (_lastHasNode)
                     {
@@ -913,9 +967,26 @@ namespace VectorHUD.Widgets
             if (Time.unscaledTime < _nextPoll) return;
             _nextPoll = Time.unscaledTime + 0.1f; // 10 Hz
 
-            // Section 1: Stage & Total ΔV via stock vessel.VesselDeltaV (0 custom simulation!)
+            // Section 1: Stage & Total ΔV via robust shared multi-backend VesselDeltaVProvider
+            // (MechJeb2 atomic FuelFlowSimulation -> KER -> hardened Stock -> analytical fallback; anti-flicker & 0-glitch protected!)
             double stageDv = 0.0, totalDv = 0.0, twr = 0.0, stageBurn = 0.0;
-            if (v.VesselDeltaV != null)
+            StageDeltaVData actStage = default;
+            DeltaVAtmoMode mode = _atmoMode == 1 ? DeltaVAtmoMode.Vacuum
+                : (_atmoMode == 2 ? DeltaVAtmoMode.SeaLevel : DeltaVAtmoMode.Dynamic);
+
+            if (_dv != null)
+            {
+                _dv.Poll(v);
+                totalDv = _dv.GetTotalDv(mode);
+                actStage = _dv.ActiveStage;
+                if (actStage.Valid)
+                {
+                    stageDv = actStage.GetDv(mode);
+                    twr = actStage.GetTwr(mode);
+                    stageBurn = actStage.BurnTime;
+                }
+            }
+            else if (v.VesselDeltaV != null && v.VesselDeltaV.IsReady && !v.VesselDeltaV.SimulationRunning)
             {
                 totalDv = _atmoMode == 1 ? v.VesselDeltaV.TotalDeltaVVac
                     : (_atmoMode == 2 ? v.VesselDeltaV.TotalDeltaVASL : v.VesselDeltaV.TotalDeltaVActual);
@@ -950,8 +1021,11 @@ namespace VectorHUD.Widgets
                 _nodePaneObj.SetActive(hasNode);
                 if (!hasNode) SetTuneOpen(false);
                 GetCoreDimensions(hasNode, out float cw, out float ch);
-                bool anchorRight = _variant == WidgetLayoutVariant.Default && Frame.IsWingFlippedLeft;
-                Frame.SetCoreSize(cw, ch, anchorRight);
+                bool anchorRight = (_variant == WidgetLayoutVariant.Default || _variant == WidgetLayoutVariant.HorizontalSlim)
+                    && (Frame.IsRightHalfOfScreen || Frame.IsWingFlippedLeft);
+                bool anchorBottom = (_variant == WidgetLayoutVariant.Vertical || _variant == WidgetLayoutVariant.VerticalSlim)
+                    && Frame.IsBottomHalfOfScreen;
+                Frame.SetCoreSize(cw, ch, anchorRightEdge: anchorRight, anchorBottomEdge: anchorBottom);
                 ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
             }
 
@@ -968,8 +1042,13 @@ namespace VectorHUD.Widgets
 
             int nodeCnt = v.patchedConicSolver.maneuverNodes.Count;
             double tToNode = node.UT - Planetarium.GetUniversalTime();
-            double estBurn = (v.VesselDeltaV != null && v.VesselDeltaV.OperatingStageInfo.Count > 0 && v.VesselDeltaV.OperatingStageInfo[0].startMass > 0)
-                ? (reqDv / Math.Max(0.1, twr * 9.81)) : 0.0;
+            double thrustForBurn = mode == DeltaVAtmoMode.Vacuum
+                ? (actStage.ThrustVac > 0.0 ? actStage.ThrustVac : actStage.ThrustActual)
+                : (actStage.ThrustActual > 0.0 ? actStage.ThrustActual : actStage.ThrustVac);
+            double accel = actStage.Valid && actStage.StartMass > 1e-6 && thrustForBurn > 0.0
+                ? thrustForBurn / actStage.StartMass
+                : (twr > 0.005 ? twr * 9.80665 : 0.0);
+            double estBurn = accel > 0.01 ? (reqDv / accel) : 0.0;
             double preBurnLead = estBurn * 0.5;
 
             bool hasMcTiming = false;

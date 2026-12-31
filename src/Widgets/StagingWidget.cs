@@ -28,6 +28,7 @@ namespace VectorHUD.Widgets
         public WidgetFrame Frame { get; }
 
         private readonly FmrsBridge _fmrs;
+        private readonly VesselDeltaVProvider _dv;
         private readonly bool _hasFmrs;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(32);
         private TextMeshProUGUI _counterLbl, _detailBtnLbl;
@@ -86,9 +87,10 @@ namespace VectorHUD.Widgets
         private int _lastCurrentStage = -1;
         private float _nextPoll;
 
-        public StagingWidget(Transform canvasRoot, FmrsBridge fmrs = null)
+        public StagingWidget(Transform canvasRoot, FmrsBridge fmrs = null, VesselDeltaVProvider dv = null)
         {
             _fmrs = fmrs;
+            _dv = dv;
             _hasFmrs = fmrs != null && fmrs.IsInstalled;
             Frame = WidgetFrame.Create("staging", canvasRoot, 88f, 250f, _hasFmrs ? 208f : 152f);
             BuildCore();
@@ -786,9 +788,17 @@ namespace VectorHUD.Widgets
             }
         }
 
-        private static double GetStageDv(Vessel v, int stgNum, bool isCurrentActive)
+        private double GetStageDv(Vessel v, int stgNum, bool isCurrentActive)
         {
-            if (v?.VesselDeltaV == null) return 0.0;
+            if (_dv != null)
+            {
+                if (_dv.TryGetStage(stgNum, out StageDeltaVData s))
+                    return s.DeltaVActual;
+                if (isCurrentActive && _dv.ActiveStage.Valid && _dv.ActiveStageIndex == stgNum)
+                    return _dv.ActiveStage.DeltaVActual;
+                return 0.0;
+            }
+            if (v?.VesselDeltaV == null || !v.VesselDeltaV.IsReady || v.VesselDeltaV.SimulationRunning) return 0.0;
             DeltaVStageInfo dvi = v.VesselDeltaV.GetStage(stgNum);
             if (dvi != null) return dvi.deltaVActual;
             if (isCurrentActive && v.VesselDeltaV.OperatingStageInfo != null && v.VesselDeltaV.OperatingStageInfo.Count > 0)
@@ -799,6 +809,7 @@ namespace VectorHUD.Widgets
         private void RefreshNow(Vessel v, bool forceParts)
         {
             if (v == null) return;
+            _dv?.Poll(v);
             int totalStages = Math.Max(1, StageManager.StageCount);
             int curStage = v.currentStage; // Currently burning/active stage (if < totalStages)
             bool hasCurrent = curStage >= 0 && curStage < totalStages;
@@ -873,15 +884,40 @@ namespace VectorHUD.Widgets
             if (Frame.IsWingOpen)
             {
                 bool focusIsCur = hasCurrent && focusStage == curStage;
-                DeltaVStageInfo fi = v.VesselDeltaV?.GetStage(focusStage);
-                if (fi == null && focusIsCur && v.VesselDeltaV?.OperatingStageInfo != null && v.VesselDeltaV.OperatingStageInfo.Count > 0)
-                    fi = v.VesselDeltaV.OperatingStageInfo[0];
-
-                if (fi != null && fi.deltaVActual > 0.5)
+                double prvDv = 0.0, prvTwr = 0.0, prvBurn = 0.0;
+                if (_dv != null)
                 {
-                    _fmt.Clear(); _fmt.AppendFixed(fi.deltaVActual, 0, true); _fmt.Append(" m/s"); _fmt.Commit(_prvDv);
-                    _fmt.Clear(); _fmt.Append("TWR "); _fmt.AppendFixed(fi.TWRActual, 2); _fmt.Commit(_prvTwr);
-                    _fmt.FormatDurationCompact(fi.stageBurnTime); _fmt.Commit(_prvBurn);
+                    if (_dv.TryGetStage(focusStage, out StageDeltaVData s))
+                    {
+                        prvDv = s.DeltaVActual;
+                        prvTwr = s.TWRActual;
+                        prvBurn = s.BurnTime;
+                    }
+                    else if (focusIsCur && _dv.ActiveStage.Valid && _dv.ActiveStageIndex == focusStage)
+                    {
+                        prvDv = _dv.ActiveStage.DeltaVActual;
+                        prvTwr = _dv.ActiveStage.TWRActual;
+                        prvBurn = _dv.ActiveStage.BurnTime;
+                    }
+                }
+                else if (v.VesselDeltaV != null && v.VesselDeltaV.IsReady && !v.VesselDeltaV.SimulationRunning)
+                {
+                    DeltaVStageInfo fi = v.VesselDeltaV.GetStage(focusStage);
+                    if (fi == null && focusIsCur && v.VesselDeltaV.OperatingStageInfo != null && v.VesselDeltaV.OperatingStageInfo.Count > 0)
+                        fi = v.VesselDeltaV.OperatingStageInfo[0];
+                    if (fi != null)
+                    {
+                        prvDv = fi.deltaVActual;
+                        prvTwr = fi.TWRActual;
+                        prvBurn = fi.stageBurnTime;
+                    }
+                }
+
+                if (prvDv > 0.5)
+                {
+                    _fmt.Clear(); _fmt.AppendFixed(prvDv, 0, true); _fmt.Append(" m/s"); _fmt.Commit(_prvDv);
+                    _fmt.Clear(); _fmt.Append("TWR "); _fmt.AppendFixed(prvTwr, 2); _fmt.Commit(_prvTwr);
+                    _fmt.FormatDurationCompact(prvBurn); _fmt.Commit(_prvBurn);
                 }
                 else
                 {
@@ -1193,7 +1229,7 @@ namespace VectorHUD.Widgets
             RefreshNow(FlightGlobals.ActiveVessel, true);
         }
 
-        private static void CommitKspStagingChange(Vessel v)
+        private void CommitKspStagingChange(Vessel v)
         {
             try
             {
@@ -1203,6 +1239,7 @@ namespace VectorHUD.Widgets
                     StageManager.SetSeparationIndices();
                 }
                 v?.VesselDeltaV?.SetCalcsDirty(true, true);
+                _dv?.MarkDirty();
             }
             catch (Exception ex)
             {

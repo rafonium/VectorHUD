@@ -46,6 +46,8 @@ namespace VectorHUD.Windowing
         public float WingHeight { get; private set; }
         public bool WingAlignBottom { get; private set; }
         public bool WingVerticalAlignRight { get; private set; } = true;
+        public bool IsRightHalfOfScreen => (_homePos.x + CoreWidth * Scale * 0.5f) > Screen.width * 0.5f;
+        public bool IsBottomHalfOfScreen => (-_homePos.y + CoreHeight * Scale * 0.5f) > Screen.height * 0.5f;
 
         public event Action<WidgetFrame> OnGeometryChanged;
         public event Action<bool> OnWingSideChanged;
@@ -171,9 +173,10 @@ namespace VectorHUD.Windowing
             ActiveFrames.Remove(this);
         }
 
-        public void SetCoreSize(float width, float height, bool anchorRightEdge = false)
+        public void SetCoreSize(float width, float height, bool anchorRightEdge = false, bool anchorBottomEdge = false)
         {
             float prevW = CoreWidth;
+            float prevH = CoreHeight;
             CoreWidth = width;
             CoreHeight = height;
             RootRect.sizeDelta = new Vector2(width, height);
@@ -181,6 +184,11 @@ namespace VectorHUD.Windowing
             if (anchorRightEdge && Mathf.Abs(width - prevW) > 0.1f)
             {
                 _homePos.x -= (width - prevW) * Scale;
+            }
+            if (anchorBottomEdge && Mathf.Abs(height - prevH) > 0.1f)
+            {
+                // _homePos.y is negative top-down (-topY), so growing height moves top edge up (+dh*Scale) to keep bottom pinned!
+                _homePos.y += (height - prevH) * Scale;
             }
             ClampHomePosition();
             ApplyVisualPosition();
@@ -458,18 +466,26 @@ namespace VectorHUD.Windowing
             ResolveAllWingCollisions();
         }
 
-        public void ApplyLayout(WidgetLayoutEntry entry, float masterScale = 1f)
+        public void ApplyLayout(WidgetLayoutEntry entry, float masterScale = 1f, bool? visibleOverride = null)
         {
             if (entry == null) return;
             float prevScale = Scale;
             Scale = Mathf.Clamp(entry.Scale * masterScale, 0.70f, 1.35f);
             RootRect.localScale = new Vector3(Scale, Scale, 1f);
-            _homePos = new Vector2(entry.X, -entry.Y);
+
+            float targetX = (entry.HasEdgeAnchors && entry.AnchorRight)
+                ? (Screen.width - CoreWidth * Scale - entry.RightOffset)
+                : entry.X;
+            float targetY = (entry.HasEdgeAnchors && entry.AnchorBottom)
+                ? (Screen.height - CoreHeight * Scale - entry.BottomOffset)
+                : entry.Y;
+
+            _homePos = new Vector2(targetX, -targetY);
             _currentPushOffset = Vector2.zero;
             _targetPushOffset = Vector2.zero;
             ClampHomePosition();
             ApplyVisualPosition();
-            gameObject.SetActive(entry.Visible);
+            gameObject.SetActive(visibleOverride.HasValue ? visibleOverride.Value : entry.Visible);
             if (WingRect != null)
             {
                 RefreshDynamicWingSide(true);
@@ -483,15 +499,27 @@ namespace VectorHUD.Windowing
                 ClearInputLock();
         }
 
-        public void WriteLayout(WidgetLayoutEntry entry, float masterScale = 1f)
+        public void WriteLayout(WidgetLayoutEntry entry, float masterScale = 1f, bool writeVisibility = false)
         {
             if (entry == null) return;
             // Always persist the user's true _homePos (never temporary push-aside offsets!)
             entry.X = _homePos.x;
             entry.Y = -_homePos.y;
             entry.Scale = masterScale > 0.01f ? Scale / masterScale : Scale;
-            entry.Visible = gameObject.activeSelf;
+            if (writeVisibility) entry.Visible = gameObject.activeSelf;
             entry.WingOpen = IsWingOpen;
+
+            // Record nearest-edge anchors so dynamically-resized widgets (e.g. ManeuverWidget with/without node)
+            // always remain locked to their right/bottom corner across node changes and scene reloads!
+            float leftDist = Mathf.Max(0f, _homePos.x);
+            float rightDist = Mathf.Max(0f, Screen.width - (_homePos.x + CoreWidth * Scale));
+            float topDist = Mathf.Max(0f, -_homePos.y);
+            float bottomDist = Mathf.Max(0f, Screen.height - (-_homePos.y + CoreHeight * Scale));
+            entry.HasEdgeAnchors = true;
+            entry.AnchorRight = rightDist < leftDist;
+            entry.RightOffset = rightDist;
+            entry.AnchorBottom = bottomDist < topDist;
+            entry.BottomOffset = bottomDist;
         }
 
         public void SyncOutlineAndResizeHandle()

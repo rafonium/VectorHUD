@@ -17,6 +17,8 @@ namespace VectorHUD.Integrations
         public string Name;
         public double Lat;
         public double Lon;
+        public bool HasRunwayHeading;
+        public double HeadingDeg;
     }
 
     public struct DescentBandReadout
@@ -69,12 +71,68 @@ namespace VectorHUD.Integrations
         public double SolveMs { get; private set; }
         public int ErrorCount { get; private set; }
 
-        // Bank-angle / FNPEG-lite telemetry (populated at 0 B GC when VectorTrajectories is active)
+        // Bank-angle / NASA FNPEG Energy Management telemetry (populated at 0 B GC when VectorTrajectories v0.2+ is active)
         public bool HasBankSolver => _vtSetBankConfig != null && _vtBankTelemetry != null;
+        public bool HasEnergySolver => _vtSetEnergyConfig != null && _vtEnergyTelemetry != null;
         public bool HasSolvedBank { get; private set; }
         public double SolvedBankDeg { get; private set; }
+        public double SolvedBankFDeg { get; private set; }
+        public double SolvedAoATrimDeg { get; private set; }
+        public double CommandedAoADeg { get; private set; }
         public double DownrangeErrMeters { get; private set; }
         public double CrossrangeErrMeters { get; private set; }
+        public double PeakHeatNorm { get; private set; }
+        public double CorridorMarginPct { get; private set; } = 50.0;
+        public bool PathConstraintActive { get; private set; }
+        public double AeroDragBias { get; private set; } = 1.0;
+        public double AeroLiftBias { get; private set; } = 1.0;
+
+        // Auto-characterized Polar telemetry
+        public bool HasPolar { get; private set; }
+        public double BestLdAoADeg { get; private set; } = 15.0;
+        public double HypersonicLD { get; private set; }
+        public double SupersonicLD { get; private set; }
+        public double BallisticCoeff { get; private set; }
+        public double EstMaxCrossrangeKm { get; private set; }
+        public int NaturalLiftSign { get; private set; } = 1;
+
+        // Predicted Roll Reversals & Corridor samples
+        public int ReversalCount { get; private set; }
+        public double NextReversalUT { get; private set; }
+        public double NextReversalMach { get; private set; }
+        public int CorridorSampleCount { get; private set; }
+
+        // Multi-Orbit Deorbit Plan summary (polled only when PLAN tab is open or computing!)
+        public bool PlanComputing { get; private set; }
+        public bool PlanValid { get; private set; }
+        public int PlanStatusCode { get; private set; }
+        public string PlanStatusSummary { get; private set; } = "IDLE";
+        public int PlanSelectedPass { get; private set; }
+        public int PlanTotalPasses { get; private set; }
+        public double PlanBurnUT { get; private set; }
+        public Vector3d PlanBurnDvNode { get; private set; }
+        public double PlanUsedDv { get; private set; }
+        public double PlanMinReqDv { get; private set; }
+        public double PlanPostBurnMass { get; private set; }
+        public double PlanEntryUT { get; private set; }
+        public double PlanImpactUT { get; private set; }
+        public double PlanEntryGammaDeg { get; private set; }
+        public double PlanNomBank0Deg { get; private set; }
+        public double PlanNomBankFDeg { get; private set; }
+        public double PlanCorridorMarginPct { get; private set; }
+        public double PlanPeakG { get; private set; }
+        public double PlanPeakHeatNorm { get; private set; }
+        public double PlanMissMeters { get; private set; }
+        public double PlanMaxCrossrangeKm { get; private set; }
+        public int PlanReversalCount { get; private set; }
+        public double PlanSolveMs { get; private set; }
+        public int PlanNodeCount { get; private set; } = 1;
+        public double PlanNode1UT { get; private set; }
+        public Vector3d PlanNode1Dv { get; private set; }
+        public double PlanNode2UT { get; private set; }
+        public Vector3d PlanNode2Dv { get; private set; }
+        public double PlanRetroDv { get; private set; }
+        public double PlanNormalDv { get; private set; }
 
         private float _lastPollTime = -10f;
 
@@ -93,6 +151,47 @@ namespace VectorHUD.Integrations
         private delegate void VtSetBankConfigInvoker(bool enabled, double maxBankDeg, double fixedBankDeg, bool invertLift, double terminalCutoffMach);
         private delegate bool VtBankTelemetryInvoker(out bool hasSolvedBank, out double solvedBankDeg, out double downrangeErrMeters, out double crossrangeErrMeters);
 
+        private delegate void VtSetEnergyConfigInvoker(
+            bool enabled, bool useAutoAoASchedule, int vehicleClass, double maxAoADeg,
+            double maxBankDeg, double fixedBankDeg, double corridorDeg, double rollRateDegSec,
+            double maxGLimit, double taemDistMeters, double taemCutoffMach,
+            bool invertLift, bool enableOnlineBias, bool enableAoAMod, bool showFootprint, int initialBankSign);
+
+        private delegate bool VtEnergyTelemetryInvoker(
+            out bool hasSolvedBank, out double solvedBank0Deg, out double solvedBankFDeg, out double solvedAoATrimDeg, out double commandedAoADeg,
+            out double downrangeErrMeters, out double crossrangeErrMeters, out double peakHeatNorm, out double corridorMarginPct, out bool pathConstraintActive,
+            out double aeroDragBias, out double aeroLiftBias, out bool hasPolar, out double bestLdAoADeg, out double hypersonicLD, out double supersonicLD,
+            out double ballisticCoeff, out double estMaxCrossrangeKm, out int naturalLiftSign, out int reversalCount, out double nextReversalUT,
+            out double nextReversalMach, out int corridorSampleCount);
+
+        private delegate bool VtCorridorSampleInvoker(
+            int index, out float velocity, out float altitude, out float dragG, out float heatNorm,
+            out float bankDeg, out float aoaDeg, out float equilAlt, out float thermalFloorAlt);
+
+        private delegate bool VtReversalEventInvoker(int index, out double ut, out double mach, out double alt, out int newSign);
+        private delegate bool VtRequestPlanInvoker(double budgetDv, int dvMode, int maxOrbits, int forcedOrbitIndex, double activeStageIspVac, double availableDv);
+        private delegate bool VtRequestPlanSmartInvoker(double budgetDv, int dvMode, int searchMode, int maxOrbits, int forcedOrbitIndex, int maxNodes, double activeStageIspVac, double availableDv);
+        private delegate bool VtPlotPlanNodeInvoker(bool clearExistingNodes);
+        private delegate bool VtPlanNodesInvoker(out int nodeCount, out double node1UT, out Vector3d node1Dv, out double node2UT, out Vector3d node2Dv, out double retroDv, out double normalDv);
+        private delegate bool VtEvalSchedAoAInvoker(Vessel v, out double aoaRad);
+
+        private delegate bool VtPlanSummaryInvoker(
+            out bool isComputing, out bool valid, out int statusCode, out string statusSummary,
+            out int selectedPass, out int totalPasses, out double burnUT, out Vector3d burnDvNode,
+            out double usedDv, out double minReqDv, out double postBurnMass, out double entryUT, out double impactUT,
+            out double entryGammaDeg, out double nomBank0Deg, out double nomBankFDeg, out double corridorMarginPct,
+            out double peakG, out double peakHeatNorm, out double missMeters, out double maxCrossrangeKm,
+            out int reversalCount, out double solveMs);
+
+        private delegate void VtSetTerminalOverlayInvoker(
+            bool active, int bodyIndex,
+            double rwyStartLat, double rwyStartLon, double rwyStartAlt,
+            double rwyEndLat, double rwyEndLon, double rwyEndAlt,
+            double hacCenterLat, double hacCenterLon, double hacRadiusMeters,
+            double fafLat, double fafLon, double fafAlt,
+            double wp1Lat, double wp1Lon, double wp1Alt,
+            double glideslopeDeg, bool activeEndB);
+
         private Func<bool> _vtIsActive;
         private VtTelemetryInvoker _vtTelemetry;
         private VtAtmoEntryInvoker _vtAtmoEntry;
@@ -100,6 +199,19 @@ namespace VectorHUD.Integrations
         private VtSetBandInvoker _vtSetBand;
         private VtSetBankConfigInvoker _vtSetBankConfig;
         private VtBankTelemetryInvoker _vtBankTelemetry;
+        private VtSetEnergyConfigInvoker _vtSetEnergyConfig;
+        private VtEnergyTelemetryInvoker _vtEnergyTelemetry;
+        private VtCorridorSampleInvoker _vtCorridorSample;
+        private VtReversalEventInvoker _vtReversalEvent;
+        private VtReversalEventInvoker _vtPlanReversal;
+        private VtRequestPlanInvoker _vtRequestPlan;
+        private VtRequestPlanSmartInvoker _vtRequestPlanSmart;
+        private VtPlotPlanNodeInvoker _vtPlotPlanNode;
+        private VtPlanSummaryInvoker _vtPlanSummary;
+        private VtPlanNodesInvoker _vtPlanNodes;
+        private VtEvalSchedAoAInvoker _vtEvalSchedAoA;
+        private VtSetTerminalOverlayInvoker _vtSetTerminalOverlay;
+        private Action _vtResetAeroBias, _vtClearPlan;
         private PropertyInfo _vtDisplay, _vtFlight, _vtFixed, _vtComplete, _vtCache, _vtAutoUpd, _vtDefRetro, _vtStep, _vtMaxPatch;
         private PropertyInfo _vtIsPro, _vtIsRetro;
         private Action _vtSetPro, _vtSetRetro, _vtTgtKsc, _vtTgtImp, _vtTgtVes, _vtTgtWp, _vtTgtClear, _vtRecalc;
@@ -119,6 +231,9 @@ namespace VectorHUD.Integrations
         private PropertyInfo _lgNodeHorizon, _lgNodeRetro, _lgNodeAngleRad;
         private PropertyInfo _lgTargetBody;
         private FieldInfo _lgGuideRenderer, _lgRefRenderer;
+        private FieldInfo _lgPopupDialog, _lgMainGuiSpawned;
+        private MethodInfo _lgMainGuiDeSpawn, _lgMainGuiHide;
+        private bool _hasLegacyUiHandles;
 
         public TrajectoriesBridge()
         {
@@ -154,6 +269,9 @@ namespace VectorHUD.Integrations
                     if (!vtYielding || lgAsm == null)
                     {
                         Backend = TrajectoryBackendKind.VectorTrajectories;
+                        // Still bind legacy UI suppression handles whenever Trajectories.dll is present
+                        // so MainGUI.popup_dialog (spawned active by Trajectories.OnLoad) is always dismissed!
+                        if (lgAsm != null) BindLegacyUiSuppressionHandles(lgAsm);
                         return;
                     }
                 }
@@ -197,6 +315,45 @@ namespace VectorHUD.Integrations
 
             MethodInfo mBankTel = tApi.GetMethod("TryGetBankTelemetry", ps);
             if (mBankTel != null) _vtBankTelemetry = (VtBankTelemetryInvoker)Delegate.CreateDelegate(typeof(VtBankTelemetryInvoker), mBankTel);
+
+            MethodInfo mECfg = tApi.GetMethod("SetEnergyGuidanceConfig", ps);
+            if (mECfg != null) _vtSetEnergyConfig = (VtSetEnergyConfigInvoker)Delegate.CreateDelegate(typeof(VtSetEnergyConfigInvoker), mECfg);
+
+            MethodInfo mETel = tApi.GetMethod("TryGetEnergyTelemetry", ps);
+            if (mETel != null) _vtEnergyTelemetry = (VtEnergyTelemetryInvoker)Delegate.CreateDelegate(typeof(VtEnergyTelemetryInvoker), mETel);
+
+            MethodInfo mCorrS = tApi.GetMethod("TryGetCorridorSample", ps);
+            if (mCorrS != null) _vtCorridorSample = (VtCorridorSampleInvoker)Delegate.CreateDelegate(typeof(VtCorridorSampleInvoker), mCorrS);
+
+            MethodInfo mRev = tApi.GetMethod("TryGetReversalEvent", ps);
+            if (mRev != null) _vtReversalEvent = (VtReversalEventInvoker)Delegate.CreateDelegate(typeof(VtReversalEventInvoker), mRev);
+
+            MethodInfo mPRev = tApi.GetMethod("TryGetPlanReversal", ps);
+            if (mPRev != null) _vtPlanReversal = (VtReversalEventInvoker)Delegate.CreateDelegate(typeof(VtReversalEventInvoker), mPRev);
+
+            MethodInfo mReqP = tApi.GetMethod("RequestDeorbitPlan", ps);
+            if (mReqP != null) _vtRequestPlan = (VtRequestPlanInvoker)Delegate.CreateDelegate(typeof(VtRequestPlanInvoker), mReqP);
+
+            MethodInfo mReqPS = tApi.GetMethod("RequestDeorbitPlanSmart", ps);
+            if (mReqPS != null) _vtRequestPlanSmart = (VtRequestPlanSmartInvoker)Delegate.CreateDelegate(typeof(VtRequestPlanSmartInvoker), mReqPS);
+
+            MethodInfo mPlotP = tApi.GetMethod("PlotDeorbitPlanNode", ps);
+            if (mPlotP != null) _vtPlotPlanNode = (VtPlotPlanNodeInvoker)Delegate.CreateDelegate(typeof(VtPlotPlanNodeInvoker), mPlotP);
+
+            MethodInfo mPSum = tApi.GetMethod("TryGetDeorbitPlanSummary", ps);
+            if (mPSum != null) _vtPlanSummary = (VtPlanSummaryInvoker)Delegate.CreateDelegate(typeof(VtPlanSummaryInvoker), mPSum);
+
+            MethodInfo mPNod = tApi.GetMethod("TryGetDeorbitPlanNodes", ps);
+            if (mPNod != null) _vtPlanNodes = (VtPlanNodesInvoker)Delegate.CreateDelegate(typeof(VtPlanNodesInvoker), mPNod);
+
+            MethodInfo mEvalA = tApi.GetMethod("TryEvaluateScheduledAoARad", ps);
+            if (mEvalA != null) _vtEvalSchedAoA = (VtEvalSchedAoAInvoker)Delegate.CreateDelegate(typeof(VtEvalSchedAoAInvoker), mEvalA);
+
+            MethodInfo mTermOv = tApi.GetMethod("SetTerminalOverlay", ps);
+            if (mTermOv != null) _vtSetTerminalOverlay = (VtSetTerminalOverlayInvoker)Delegate.CreateDelegate(typeof(VtSetTerminalOverlayInvoker), mTermOv);
+
+            _vtResetAeroBias = BindAction(tApi, "ResetOnlineAeroBias");
+            _vtClearPlan = BindAction(tApi, "ClearDeorbitPlan");
 
             _vtDisplay = tApi.GetProperty("DisplayTrajectories", ps);
             _vtFlight = tApi.GetProperty("DisplayInFlight", ps);
@@ -319,7 +476,40 @@ namespace VectorHUD.Integrations
                 _lgRefRenderer = _lgNavOverlay.GetField("reference_renderer", anyStat);
             }
 
+            BindLegacyUiSuppressionHandles(asm);
             return true;
+        }
+
+        private void BindLegacyUiSuppressionHandles(Assembly lgAsm)
+        {
+            if (lgAsm == null) return;
+            const BindingFlags anyStat = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+            try
+            {
+                if (_lgSettings == null) _lgSettings = lgAsm.GetType("Trajectories.Settings");
+                if (_lgMainGui == null) _lgMainGui = lgAsm.GetType("Trajectories.MainGUI");
+                if (_lgNavOverlay == null) _lgNavOverlay = lgAsm.GetType("Trajectories.NavBallOverlay");
+
+                if (_lgMainGuiOn == null && _lgSettings != null)
+                    _lgMainGuiOn = _lgSettings.GetProperty("MainGUIEnabled", anyStat);
+
+                if (_lgMainGui != null)
+                {
+                    _lgPopupDialog = _lgMainGui.GetField("popup_dialog", anyStat);
+                    _lgMainGuiSpawned = _lgMainGui.GetField("spawned", anyStat);
+                    _lgMainGuiDeSpawn = _lgMainGui.GetMethod("DeSpawn", anyStat, null, Type.EmptyTypes, null);
+                    _lgMainGuiHide = _lgMainGui.GetMethod("Hide", anyStat, null, Type.EmptyTypes, null);
+                }
+
+                if (_lgNavOverlay != null)
+                {
+                    if (_lgGuideRenderer == null) _lgGuideRenderer = _lgNavOverlay.GetField("guide_renderer", anyStat);
+                    if (_lgRefRenderer == null) _lgRefRenderer = _lgNavOverlay.GetField("reference_renderer", anyStat);
+                }
+
+                _hasLegacyUiHandles = _lgMainGuiOn != null || _lgPopupDialog != null || _lgGuideRenderer != null || _lgRefRenderer != null;
+            }
+            catch { }
         }
 
         private static Action BindAction(Type t, string name)
@@ -391,13 +581,45 @@ namespace VectorHUD.Integrations
                     AtmoEntryUT = 0.0;
                 }
 
-                if (_vtBankTelemetry != null &&
-                    _vtBankTelemetry(out bool hasBank, out double bankDeg, out double drErr, out double crErr))
+                if (_vtEnergyTelemetry != null &&
+                    _vtEnergyTelemetry(
+                        out bool hasBank, out double b0Deg, out double bFDeg, out double aoaTrim, out double cmdAoA,
+                        out double drErr, out double crErr, out double pHeat, out double corrPct, out bool pathConst,
+                        out double dBias, out double lBias, out bool hasPol, out double bestLdA, out double hLd, out double sLd,
+                        out double balC, out double maxCr, out int natSign, out int revCnt, out double nextRevUT,
+                        out double nextRevM, out int corrCnt))
                 {
                     HasSolvedBank = hasBank;
-                    SolvedBankDeg = bankDeg;
+                    SolvedBankDeg = b0Deg;
+                    SolvedBankFDeg = bFDeg;
+                    SolvedAoATrimDeg = aoaTrim;
+                    CommandedAoADeg = cmdAoA;
                     DownrangeErrMeters = drErr;
                     CrossrangeErrMeters = crErr;
+                    PeakHeatNorm = pHeat;
+                    CorridorMarginPct = corrPct;
+                    PathConstraintActive = pathConst;
+                    AeroDragBias = dBias;
+                    AeroLiftBias = lBias;
+                    HasPolar = hasPol;
+                    BestLdAoADeg = bestLdA;
+                    HypersonicLD = hLd;
+                    SupersonicLD = sLd;
+                    BallisticCoeff = balC;
+                    EstMaxCrossrangeKm = maxCr;
+                    NaturalLiftSign = natSign == 0 ? 1 : natSign;
+                    ReversalCount = revCnt;
+                    NextReversalUT = nextRevUT;
+                    NextReversalMach = nextRevM;
+                    CorridorSampleCount = corrCnt;
+                }
+                else if (_vtBankTelemetry != null &&
+                    _vtBankTelemetry(out bool hasBank2, out double bankDeg2, out double drErr2, out double crErr2))
+                {
+                    HasSolvedBank = hasBank2;
+                    SolvedBankDeg = bankDeg2;
+                    DownrangeErrMeters = drErr2;
+                    CrossrangeErrMeters = crErr2;
                 }
                 else
                 {
@@ -410,6 +632,69 @@ namespace VectorHUD.Integrations
             catch { }
         }
 
+        public void PollDeorbitPlan()
+        {
+            if (Backend != TrajectoryBackendKind.VectorTrajectories || _vtPlanSummary == null) return;
+            try
+            {
+                if (_vtPlanSummary(
+                    out bool comp, out bool val, out int sCode, out string sSum,
+                    out int selP, out int totP, out double bUt, out Vector3d bDv,
+                    out double uDv, out double mReq, out double pMass, out double eUt, out double iUt,
+                    out double eGam, out double nB0, out double nBF, out double cPct,
+                    out double pG, out double pHeat, out double miss, out double maxCr,
+                    out int revC, out double sMs))
+                {
+                    PlanComputing = comp;
+                    PlanValid = val;
+                    PlanStatusCode = sCode;
+                    PlanStatusSummary = sSum ?? "IDLE";
+                    PlanSelectedPass = selP;
+                    PlanTotalPasses = totP;
+                    PlanBurnUT = bUt;
+                    PlanBurnDvNode = bDv;
+                    PlanUsedDv = uDv;
+                    PlanMinReqDv = mReq;
+                    PlanPostBurnMass = pMass;
+                    PlanEntryUT = eUt;
+                    PlanImpactUT = iUt;
+                    PlanEntryGammaDeg = eGam;
+                    PlanNomBank0Deg = nB0;
+                    PlanNomBankFDeg = nBF;
+                    PlanCorridorMarginPct = cPct;
+                    PlanPeakG = pG;
+                    PlanPeakHeatNorm = pHeat;
+                    PlanMissMeters = miss;
+                    PlanMaxCrossrangeKm = maxCr;
+                    PlanReversalCount = revC;
+                    PlanSolveMs = sMs;
+
+                    if (val && _vtPlanNodes != null &&
+                        _vtPlanNodes(out int nc, out double n1ut, out Vector3d n1dv, out double n2ut, out Vector3d n2dv, out double rDv, out double nDv))
+                    {
+                        PlanNodeCount = Math.Max(1, nc);
+                        PlanNode1UT = n1ut;
+                        PlanNode1Dv = n1dv;
+                        PlanNode2UT = n2ut;
+                        PlanNode2Dv = n2dv;
+                        PlanRetroDv = rDv;
+                        PlanNormalDv = nDv;
+                    }
+                    else
+                    {
+                        PlanNodeCount = 1;
+                        PlanNode1UT = bUt;
+                        PlanNode1Dv = bDv;
+                        PlanNode2UT = 0.0;
+                        PlanNode2Dv = Vector3d.zero;
+                        PlanRetroDv = Math.Abs(bDv.z);
+                        PlanNormalDv = Math.Abs(bDv.y);
+                    }
+                }
+            }
+            catch { }
+        }
+
         public void SetBankGuidanceConfig(bool enabled, double maxBankDeg, double fixedBankDeg, bool invertLift, double terminalCutoffMach)
         {
             try
@@ -417,6 +702,116 @@ namespace VectorHUD.Integrations
                 _vtSetBankConfig?.Invoke(enabled, maxBankDeg, fixedBankDeg, invertLift, terminalCutoffMach);
             }
             catch { }
+        }
+
+        public void SetEnergyGuidanceConfig(
+            bool enabled, bool useAutoAoASchedule, int vehicleClass, double maxAoADeg,
+            double maxBankDeg, double fixedBankDeg, double corridorDeg, double rollRateDegSec,
+            double maxGLimit, double taemDistMeters, double taemCutoffMach,
+            bool invertLift, bool enableOnlineBias, bool enableAoAMod, bool showFootprint, int initialBankSign)
+        {
+            try
+            {
+                if (_vtSetEnergyConfig != null)
+                {
+                    _vtSetEnergyConfig(
+                        enabled, useAutoAoASchedule, vehicleClass, maxAoADeg,
+                        maxBankDeg, fixedBankDeg, corridorDeg, rollRateDegSec,
+                        maxGLimit, taemDistMeters, taemCutoffMach,
+                        invertLift, enableOnlineBias, enableAoAMod, showFootprint, initialBankSign);
+                }
+                else
+                {
+                    _vtSetBankConfig?.Invoke(enabled, maxBankDeg, fixedBankDeg, invertLift, taemCutoffMach);
+                }
+            }
+            catch { }
+        }
+
+        public void ResetOnlineAeroBias()
+        {
+            try { _vtResetAeroBias?.Invoke(); } catch { }
+        }
+
+        public bool RequestDeorbitPlan(double budgetDv, int dvMode, int maxOrbits, int forcedOrbitIndex, double activeStageIspVac, double availableDv)
+            => RequestDeorbitPlanSmart(budgetDv, dvMode, 0, maxOrbits, forcedOrbitIndex, 2, activeStageIspVac, availableDv);
+
+        public bool RequestDeorbitPlanSmart(
+            double budgetDv, int dvMode, int searchMode, int maxOrbits, int forcedOrbitIndex, int maxNodes,
+            double activeStageIspVac, double availableDv)
+        {
+            try
+            {
+                bool ok = _vtRequestPlanSmart != null
+                    ? _vtRequestPlanSmart(budgetDv, dvMode, searchMode, maxOrbits, forcedOrbitIndex, maxNodes, activeStageIspVac, availableDv)
+                    : (_vtRequestPlan != null && _vtRequestPlan(budgetDv, dvMode, maxOrbits, forcedOrbitIndex, activeStageIspVac, availableDv));
+                if (ok) PlanComputing = true;
+                return ok;
+            }
+            catch { return false; }
+        }
+
+        public void ClearDeorbitPlan()
+        {
+            try
+            {
+                _vtClearPlan?.Invoke();
+                PlanValid = false; PlanComputing = false; PlanStatusCode = 0; PlanStatusSummary = "IDLE";
+                PlanNodeCount = 1; PlanRetroDv = 0.0; PlanNormalDv = 0.0;
+            }
+            catch { }
+        }
+
+        public bool PlotDeorbitPlanNode(bool clearExistingNodes)
+        {
+            if (_vtPlotPlanNode == null) return false;
+            try { return _vtPlotPlanNode(clearExistingNodes); } catch { return false; }
+        }
+
+        public bool TryGetCorridorSample(
+            int index, out float velocity, out float altitude, out float dragG, out float heatNorm,
+            out float bankDeg, out float aoaDeg, out float equilAlt, out float thermalFloorAlt)
+        {
+            if (_vtCorridorSample != null)
+            {
+                try { return _vtCorridorSample(index, out velocity, out altitude, out dragG, out heatNorm, out bankDeg, out aoaDeg, out equilAlt, out thermalFloorAlt); }
+                catch { }
+            }
+            velocity = altitude = dragG = heatNorm = bankDeg = aoaDeg = equilAlt = thermalFloorAlt = 0f;
+            return false;
+        }
+
+        public bool TryGetReversalEvent(int index, out double ut, out double mach, out double alt, out int newSign)
+        {
+            if (_vtReversalEvent != null)
+            {
+                try { return _vtReversalEvent(index, out ut, out mach, out alt, out newSign); }
+                catch { }
+            }
+            ut = mach = alt = 0.0; newSign = 1;
+            return false;
+        }
+
+        public bool TryGetPlanReversal(int index, out double ut, out double mach, out double alt, out int newSign)
+        {
+            if (_vtPlanReversal != null)
+            {
+                try { return _vtPlanReversal(index, out ut, out mach, out alt, out newSign); }
+                catch { }
+            }
+            ut = mach = alt = 0.0; newSign = 1;
+            return false;
+        }
+
+        public bool TryEvaluateScheduledAoARad(Vessel v, out double aoaRad)
+        {
+            if (_vtEvalSchedAoA != null && v != null)
+            {
+                try { return _vtEvalSchedAoA(v, out aoaRad); }
+                catch { }
+            }
+            aoaRad = Math.PI;
+            return false;
         }
 
         private void PollLegacyTrajectories(Vessel v)
@@ -694,17 +1089,27 @@ namespace VectorHUD.Integrations
 
         /// <summary>
         /// Safely suppresses legacy Trajectories.dll DialogGUI and stock-NavBall bitmap markers
-        /// (preventing bleed-through when VectorHUD hides stock NavBall while keeping guidance math alive!).
+        /// (works for BOTH VectorTrajectories and LegacyTrajectories backends!).
+        /// Actively dismisses MainGUI.popup_dialog so Trajectories.OnLoad() -> SpawnDialog()
+        /// never leaves a stuck window visible on Flight startup from VAB/SPH.
         /// </summary>
         public void EnforceLegacyUiHidden(bool hideUi, bool hideStockNavBall)
         {
-            if (Backend != TrajectoryBackendKind.LegacyTrajectories) return;
+            if (!_hasLegacyUiHandles) return;
             try
             {
-                if (hideUi && _lgMainGuiOn != null)
+                if (hideUi)
                 {
-                    if ((bool)_lgMainGuiOn.GetValue(null))
+                    if (_lgMainGuiOn != null && (bool)_lgMainGuiOn.GetValue(null))
                         _lgMainGuiOn.SetValue(null, false);
+
+                    if (_lgPopupDialog != null && _lgPopupDialog.GetValue(null) is UnityEngine.Object pd && pd != null)
+                    {
+                        try { _lgMainGuiDeSpawn?.Invoke(null, null); } catch { }
+                        try { _lgMainGuiHide?.Invoke(null, null); } catch { }
+                        if (_lgMainGuiSpawned != null)
+                            try { _lgMainGuiSpawned.SetValue(null, 2); } catch { }
+                    }
                 }
 
                 if (hideStockNavBall)
@@ -935,20 +1340,94 @@ namespace VectorHUD.Integrations
             return true;
         }
 
+        public void SetTerminalOverlay(
+            bool active, int bodyIndex,
+            double rwyStartLat, double rwyStartLon, double rwyStartAlt,
+            double rwyEndLat, double rwyEndLon, double rwyEndAlt,
+            double hacCenterLat, double hacCenterLon, double hacRadiusMeters,
+            double fafLat, double fafLon, double fafAlt,
+            double wp1Lat, double wp1Lon, double wp1Alt,
+            double glideslopeDeg, bool activeEndB)
+        {
+            if (Backend != TrajectoryBackendKind.VectorTrajectories || _vtSetTerminalOverlay == null) return;
+            try
+            {
+                _vtSetTerminalOverlay(active, bodyIndex,
+                    rwyStartLat, rwyStartLon, rwyStartAlt,
+                    rwyEndLat, rwyEndLon, rwyEndAlt,
+                    hacCenterLat, hacCenterLon, hacRadiusMeters,
+                    fafLat, fafLon, fafAlt,
+                    wp1Lat, wp1Lon, wp1Alt,
+                    glideslopeDeg, activeEndB);
+            }
+            catch { }
+        }
+
         /// <summary>
-        /// Collects available launchsites / runway presets on the vessel's current CelestialBody (KSC, Runway, Woomerang, RSS sites).
+        /// Collects available launchsites / runway presets on the vessel's current CelestialBody:
+        /// 1. Layer 1 Live 3D active KSC Runway (exact sub-meter runway midpoint &amp; heading).
+        /// 2. Active KSC PAD center.
+        /// 3. Layer 2 KSCSwitcher 41-site RSS / RSS-Airports / RSS-FictionalKSC registry.
+        /// 4. Stock PSystemSetup LaunchSites (Woomerang, Dessert, etc.).
         /// </summary>
         public static void CollectBodyLandingPresets(CelestialBody body, List<LandingSitePreset> outList)
         {
             outList.Clear();
             if (body == null) return;
 
-            if (body == FlightGlobals.GetHomeBody() && SpaceCenter.Instance != null)
+            if (body == FlightGlobals.GetHomeBody())
             {
-                outList.Add(new LandingSitePreset { Name = "KSC PAD", Lat = SpaceCenter.Instance.Latitude, Lon = SpaceCenter.Instance.Longitude });
-                // Stock Kerbin KSC Runway 09 threshold offset (safe approximation; LaunchSites below adds exact runway if defined)
-                if (Math.Abs(body.Radius - 600000.0) < 5000.0)
-                    outList.Add(new LandingSitePreset { Name = "KSC RWY 09", Lat = -0.0486, Lon = -74.7243 });
+                if (VectorHUD.Core.RunwayDetector.TryDetectActiveKscRunway(body, out var liveRwy))
+                {
+                    outList.Add(new LandingSitePreset
+                    {
+                        Name = liveRwy.Name,
+                        Lat = liveRwy.CenterLat,
+                        Lon = liveRwy.CenterLon,
+                        HasRunwayHeading = true,
+                        HeadingDeg = liveRwy.HeadingABDeg
+                    });
+                }
+
+                if (SpaceCenter.Instance != null)
+                {
+                    outList.Add(new LandingSitePreset
+                    {
+                        Name = "KSC PAD",
+                        Lat = SpaceCenter.Instance.Latitude,
+                        Lon = SpaceCenter.Instance.Longitude,
+                        HasRunwayHeading = false,
+                        HeadingDeg = 90.0
+                    });
+                }
+
+                // Append all KSCSwitcher sites (RSS / RSS-Airports / RSS-FictionalKSC)
+                var kscSites = new List<VectorHUD.Core.RunwayDefinition>(48);
+                VectorHUD.Core.RunwayDetector.AppendKscSwitcherRunways(body, kscSites);
+                for (int i = 0; i < kscSites.Count; i++)
+                {
+                    var s = kscSites[i];
+                    bool dup = false;
+                    for (int k = 0; k < outList.Count; k++)
+                    {
+                        if (Math.Abs(outList[k].Lat - s.CenterLat) < 0.025 && Math.Abs(outList[k].Lon - s.CenterLon) < 0.025)
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup)
+                    {
+                        outList.Add(new LandingSitePreset
+                        {
+                            Name = s.Name,
+                            Lat = s.CenterLat,
+                            Lon = s.CenterLon,
+                            HasRunwayHeading = true,
+                            HeadingDeg = s.HeadingABDeg
+                        });
+                    }
+                }
             }
 
             try

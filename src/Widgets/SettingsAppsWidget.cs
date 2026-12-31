@@ -36,6 +36,7 @@ namespace VectorHUD.Widgets
         private readonly Action<float> _onBoxOpacityChanged;
         private readonly Action<string, WidgetLayoutVariant> _onVariantChanged;
         private readonly Action<WidgetLayoutVariant> _onBatchVariantPreset;
+        private readonly Action _onOpenShortcuts;
 
         private PopupFrame _settingsPopup;
         private PopupFrame _appsPopup;
@@ -53,7 +54,7 @@ namespace VectorHUD.Widgets
 
         // MODULES controls (visibility + per-module layout variant matrix + batch presets)
         private readonly string[] _modIds = { "nav", "altimetry", "staging", "maneuver", "resources", "crew", "timewarp", "pinned" };
-        private readonly string[] _modNames = { "NAV CONTROL", "ALTIMETRY", "STAGING", "MANEUVER", "RESOURCES", "CREW", "TIMEWARP", "PINNED" };
+        private readonly string[] _modNames = { "NAVBALL", "ALTIMETRY", "STAGING", "MANEUVER", "SYSTEMS", "CREW", "TIMEWARP", "SHORTCUTS" };
         private readonly WidgetLayoutVariant[] _varOrder =
         {
             WidgetLayoutVariant.Default,
@@ -67,8 +68,11 @@ namespace VectorHUD.Widgets
         private readonly TextMeshProUGUI[] _batchPresetLbls = new TextMeshProUGUI[4];
         private readonly VectorRectGraphic[] _modBgs = new VectorRectGraphic[8];
         private readonly TextMeshProUGUI[] _modLbls = new TextMeshProUGUI[8];
+        private readonly VectorRectGraphic[] _mapVisBgs = new VectorRectGraphic[8];
+        private readonly TextMeshProUGUI[] _mapVisLbls = new TextMeshProUGUI[8];
         private readonly VectorRectGraphic[,] _varBgs = new VectorRectGraphic[8, 4];
         private readonly TextMeshProUGUI[,] _varLbls = new TextMeshProUGUI[8, 4];
+        private TextMeshProUGUI _mapColHdr;
 
         // STYLE controls
         private readonly VectorRectGraphic[] _themeBgs = new VectorRectGraphic[3];
@@ -114,7 +118,8 @@ namespace VectorHUD.Widgets
             Action<float> onBoxOpacityChanged,
             Action<string, WidgetLayoutVariant> onVariantChanged = null,
             Action<WidgetLayoutVariant> onBatchVariantPreset = null,
-            MoarConicsBridge mc = null)
+            MoarConicsBridge mc = null,
+            Action onOpenShortcuts = null)
         {
             _cfg = cfg;
             _stock = stock;
@@ -133,6 +138,7 @@ namespace VectorHUD.Widgets
             _onBoxOpacityChanged = onBoxOpacityChanged;
             _onVariantChanged = onVariantChanged;
             _onBatchVariantPreset = onBatchVariantPreset;
+            _onOpenShortcuts = onOpenShortcuts;
 
             BuildSettingsPopup(canvasRoot);
             BuildAppLauncherPopup(canvasRoot);
@@ -197,13 +203,20 @@ namespace VectorHUD.Widgets
             VectorResources.Stretch(_tabPanes[2].GetComponent<RectTransform>());
             BuildStyleTab(_tabPanes[2].transform);
 
-            // FOOTER: Single APPS button (left) + Profiler (center) + SAVE (right)
-            VectorResources.CreateButton("AppsTrigger", _settingsPopup.FooterRect, "APPS", 8.5f, ToggleApps, out _appsBtnBg, out _appsBtnLbl);
+            // FOOTER: APPS + KEYS triggers (left) + Profiler (center) + SAVE (right)
+            VectorResources.CreateButton("AppsTrigger", _settingsPopup.FooterRect, "APPS", 8.2f, ToggleApps, out _appsBtnBg, out _appsBtnLbl);
             VectorResources.SetButtonStyle(_appsBtnBg, _appsBtnLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
-            VectorResources.SetTopLeft(_appsBtnBg.rectTransform, 8f, 5f, 76f, 18f);
+            VectorResources.SetTopLeft(_appsBtnBg.rectTransform, 8f, 5f, 64f, 18f);
+
+            if (_onOpenShortcuts != null)
+            {
+                VectorResources.CreateButton("KeysTrigger", _settingsPopup.FooterRect, "KEYS", 8.2f, () => _onOpenShortcuts(), out var kBg, out var kLbl);
+                VectorResources.SetButtonStyle(kBg, kLbl, VectorResources.Surface1, VectorResources.LineStrong, VectorResources.Fg);
+                VectorResources.SetTopLeft(kBg.rectTransform, 76f, 5f, 64f, 18f);
+            }
 
             _profReadoutLbl = VectorResources.CreateText("ProfLbl", _settingsPopup.FooterRect, "", 8f, VectorResources.FgMuted, TextAlignmentOptions.Center);
-            VectorResources.SetTopLeft(_profReadoutLbl.rectTransform, 96f, 5f, 250f, 18f);
+            VectorResources.SetTopLeft(_profReadoutLbl.rectTransform, 146f, 5f, 206f, 18f);
 
             VectorResources.CreateButton("SaveCfg", _settingsPopup.FooterRect, "SAVE", 8f, () => _cfg.SaveAll(), out var sBg, out var sLbl);
             VectorResources.SetButtonStyle(sBg, sLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
@@ -259,12 +272,12 @@ namespace VectorHUD.Widgets
 
         private void BuildModulesTab(Transform p)
         {
-            // Top bar: Active Scene Profile + 1-click Batch Layout Presets (DEF / H-SLIM / VERT / V-SLIM)
-            _modProfileLbl = VectorResources.CreateText("ModProf", p, "FLIGHT", 8f, VectorResources.Accent, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(_modProfileLbl.rectTransform, 2f, 4f, 96f, 16f);
+            // Top bar: FLT / MAP headers + 1-click Batch Layout Presets (DEF / H-SLIM / VERT / V-SLIM)
+            _modProfileLbl = VectorResources.CreateText("ModProf", p, "FLIGHT", 7.6f, VectorResources.Ok, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(_modProfileLbl.rectTransform, 4f, 4f, 84f, 16f);
 
-            var allLbl = VectorResources.CreateText("AllLbl", p, "ALL", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(allLbl.rectTransform, 102f, 4f, 24f, 16f);
+            _mapColHdr = VectorResources.CreateText("MapHdr", p, "MAP", 7.2f, VectorResources.Accent, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(_mapColHdr.rectTransform, 92f, 4f, 35f, 16f);
 
             for (int v = 0; v < 4; v++)
             {
@@ -280,22 +293,31 @@ namespace VectorHUD.Widgets
             var seam = VectorResources.CreatePanel("ModSeam", p, VectorResources.LineSoft, Color.clear, 0f);
             VectorResources.SetTopLeft(seam.rectTransform, 0f, 25f, 408f, 1f);
 
-            // 8 module rows: Left visibility toggle + Right 4-column variant picker (DEF | H-SLIM | VERT | V-SLIM)
+            // 8 module rows: Left Flight visibility + Middle MAP visibility pill + Right 4-column shared shape picker
             for (int i = 0; i < _modIds.Length; i++)
             {
                 string id = _modIds[i];
                 float y = 30f + i * 27f;
 
-                VectorResources.CreateButton("Mod_" + id, p, _modNames[i], 8.0f, () =>
+                VectorResources.CreateButton("Mod_" + id, p, _modNames[i], 7.6f, () =>
                 {
-                    var e = _cfg.GetLayout(_getProfile(), id);
-                    e.Visible = !e.Visible;
+                    HudSceneProfile cur = _getProfile();
+                    HudSceneProfile targetProf = cur == HudSceneProfile.TrackingStation ? HudSceneProfile.TrackingStation : HudSceneProfile.Flight;
+                    _cfg.SetWidgetVisible(targetProf, id, !_cfg.IsWidgetVisible(targetProf, id));
                     _onStyleOrVisibilityChanged();
                     RefreshSettingsUI();
                 }, out _modBgs[i], out _modLbls[i]);
                 _modLbls[i].alignment = TextAlignmentOptions.MidlineLeft;
-                VectorResources.Stretch(_modLbls[i].rectTransform, 7f, 0f, 4f, 0f);
-                VectorResources.SetTopLeft(_modBgs[i].rectTransform, 0f, y, 126f, 23f);
+                VectorResources.Stretch(_modLbls[i].rectTransform, 6f, 0f, 3f, 0f);
+                VectorResources.SetTopLeft(_modBgs[i].rectTransform, 0f, y, 89f, 23f);
+
+                VectorResources.CreateButton("MapVis_" + id, p, "MAP", 7.0f, () =>
+                {
+                    _cfg.SetWidgetVisible(HudSceneProfile.MapView, id, !_cfg.IsWidgetVisible(HudSceneProfile.MapView, id));
+                    _onStyleOrVisibilityChanged();
+                    RefreshSettingsUI();
+                }, out _mapVisBgs[i], out _mapVisLbls[i]);
+                VectorResources.SetTopLeft(_mapVisBgs[i].rectTransform, 92f, y, 35f, 23f);
 
                 for (int v = 0; v < 4; v++)
                 {
@@ -548,10 +570,12 @@ namespace VectorHUD.Widgets
                 _cfg.SnapToEdges ? VectorResources.Accent : VectorResources.FgMuted);
 
             HudSceneProfile prof = _getProfile();
+            bool isTrack = prof == HudSceneProfile.TrackingStation;
             string profName = prof.ToString().ToUpperInvariant();
-            _profileLbl.text = "PROFILE · " + profName;
+            _profileLbl.text = isTrack ? "PROFILE · TRACKING" : "SHARED FLT/MAP · " + profName;
             if (_editHintLbl != null) _editHintLbl.gameObject.SetActive(edit);
-            if (_modProfileLbl != null) _modProfileLbl.text = profName;
+            if (_modProfileLbl != null) _modProfileLbl.text = isTrack ? "TRACKING" : "FLIGHT";
+            if (_mapColHdr != null) _mapColHdr.gameObject.SetActive(!isTrack);
 
             bool[] stockFlags =
             {
@@ -569,17 +593,17 @@ namespace VectorHUD.Widgets
                     on ? VectorResources.Amber : VectorResources.FgMuted);
             }
 
-            // Refresh batch preset highlight (active when all applicable modules match that preset)
+            // Refresh batch preset highlight (reads shared geometry!)
             for (int v = 0; v < 4; v++)
             {
                 WidgetLayoutVariant preset = _varOrder[v];
                 bool allMatch = true;
                 for (int i = 0; i < _modIds.Length; i++)
                 {
-                    if (prof == HudSceneProfile.TrackingStation && _modIds[i] != "altimetry" && _modIds[i] != "timewarp")
+                    if (isTrack && _modIds[i] != "altimetry" && _modIds[i] != "timewarp")
                         continue;
-                    var e = _cfg.GetLayout(prof, _modIds[i]);
-                    if (e.Variant != VectorHudSettings.ResolveBatchPresetVariant(_modIds[i], preset))
+                    var geom = _cfg.GetGeometryEntry(prof, _modIds[i]);
+                    if (geom.Variant != VectorHudSettings.ResolveBatchPresetVariant(_modIds[i], preset))
                     {
                         allMatch = false;
                         break;
@@ -594,18 +618,32 @@ namespace VectorHUD.Widgets
             for (int i = 0; i < _modIds.Length; i++)
             {
                 string id = _modIds[i];
-                var entry = _cfg.GetLayout(prof, id);
-                bool vis = entry.Visible;
+                var geom = _cfg.GetGeometryEntry(prof, id);
+                HudSceneProfile mainVisProf = isTrack ? HudSceneProfile.TrackingStation : HudSceneProfile.Flight;
+                bool vis = _cfg.IsWidgetVisible(mainVisProf, id);
                 VectorResources.SetButtonStyle(_modBgs[i], _modLbls[i],
                     vis ? VectorResources.OkFill : VectorResources.Surface1,
                     vis ? VectorResources.Ok : VectorResources.Line,
                     vis ? VectorResources.Ok : VectorResources.FgMuted);
 
+                if (_mapVisBgs[i] != null)
+                {
+                    _mapVisBgs[i].gameObject.SetActive(!isTrack);
+                    if (!isTrack)
+                    {
+                        bool mapVis = _cfg.IsWidgetVisible(HudSceneProfile.MapView, id);
+                        VectorResources.SetButtonStyle(_mapVisBgs[i], _mapVisLbls[i],
+                            mapVis ? VectorResources.AccentFill : VectorResources.WellBg,
+                            mapVis ? VectorResources.Accent : VectorResources.Line,
+                            mapVis ? VectorResources.Accent : VectorResources.FgDim);
+                    }
+                }
+
                 for (int v = 0; v < 4; v++)
                 {
                     WidgetLayoutVariant variant = _varOrder[v];
                     if (!VectorHudSettings.SupportsVariant(id, variant)) continue;
-                    bool sel = entry.Variant == variant;
+                    bool sel = geom.Variant == variant;
                     VectorResources.SetButtonStyle(_varBgs[i, v], _varLbls[i, v],
                         sel ? VectorResources.AccentFill : VectorResources.Surface1,
                         sel ? VectorResources.Accent : VectorResources.Line,

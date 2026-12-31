@@ -47,6 +47,8 @@ namespace VectorHUD.Integrations
         // Core / Util fields
         private FieldInfo _fEnabled;
         private FieldInfo _fArmed;
+        private FieldInfo _fMainUiActive;
+        private FieldInfo _fShowSetting;
         private FieldInfo _fHasLaunched;
         private FieldInfo _fLaunchedAt;
         private FieldInfo _fSwitchedToDropped;
@@ -120,6 +122,8 @@ namespace VectorHUD.Integrations
 
                 _fEnabled = _tUtil.GetField("_SETTING_Enabled", inst);
                 _fArmed = _tUtil.GetField("_SETTING_Armed", inst);
+                _fMainUiActive = _tCore.GetField("main_ui_active", inst);
+                _fShowSetting = _tCore.GetField("show_setting", inst);
                 _fHasLaunched = _tUtil.GetField("_SAVE_Has_Launched", inst);
                 _fLaunchedAt = _tUtil.GetField("_SAVE_Launched_At", inst);
                 _fSwitchedToDropped = _tUtil.GetField("_SAVE_Switched_To_Dropped", inst);
@@ -154,16 +158,35 @@ namespace VectorHUD.Integrations
         }
 
         private FieldInfo _fSaveUtilInst;
+        private UnityEngine.Object _cachedCoreObj;
+        private float _nextCoreSearchTime;
 
         private object GetCoreInstance()
         {
-            if (!IsInstalled || _pCoreInstance == null) return null;
+            if (!IsInstalled) return null;
             try
             {
-                object inst = _pCoreInstance.GetValue(null);
-                // Guard destroyed UnityEngine.Object
-                if (inst is UnityEngine.Object uo && uo == null) return null;
-                return inst;
+                if (_pCoreInstance != null)
+                {
+                    object inst = _pCoreInstance.GetValue(null);
+                    if (inst != null && !(inst is UnityEngine.Object uo && uo == null))
+                        return inst;
+                }
+
+                // FMRS_Core.Instance is only assigned inside FMRS.Update() (flight_scene_update_routine),
+                // so during Awake()/Start() fall back to a cached FindObjectOfType lookup (0 B GC once found).
+                if (_cachedCoreObj != null)
+                    return _cachedCoreObj;
+
+                float now = Time.unscaledTime;
+                if (_tCore != null && now >= _nextCoreSearchTime)
+                {
+                    _nextCoreSearchTime = now + 0.5f;
+                    _cachedCoreObj = UnityEngine.Object.FindObjectOfType(_tCore);
+                    if (_cachedCoreObj != null)
+                        return _cachedCoreObj;
+                }
+                return null;
             }
             catch { return null; }
         }
@@ -195,6 +218,8 @@ namespace VectorHUD.Integrations
                     if (value && _fEnabled != null && !(bool)_fEnabled.GetValue(c))
                     {
                         _mToolbarOpen?.Invoke(c, null);
+                        if (_currentlyHiding && _fMainUiActive != null && (bool)_fMainUiActive.GetValue(c))
+                            _fMainUiActive.SetValue(c, false);
                     }
                     _fArmed?.SetValue(c, value);
                 }
@@ -299,13 +324,28 @@ namespace VectorHUD.Integrations
 
                 if (hidden)
                 {
+                    // Double-lock: static HideFMRSUI=true AND instance main_ui_active=false.
+                    // FMRS.ShowUI() resets HideFMRSUI=false whenever GameEvents.onShowUI fires (e.g. launchpad ready/F2),
+                    // so clearing main_ui_active guarantees zero flicker while preserving 100% of background FMRS save/recovery logic.
                     if (!(bool)_fHideUi.GetValue(null))
                         _fHideUi.SetValue(null, true);
+
+                    object c = GetCoreInstance();
+                    if (c != null)
+                    {
+                        if (_fMainUiActive != null && (bool)_fMainUiActive.GetValue(c))
+                            _fMainUiActive.SetValue(c, false);
+                        if (_fShowSetting != null && (bool)_fShowSetting.GetValue(c))
+                            _fShowSetting.SetValue(c, false);
+                    }
                     _currentlyHiding = true;
                 }
                 else if (_currentlyHiding)
                 {
                     _fHideUi.SetValue(null, _origHideUi);
+                    object c = GetCoreInstance();
+                    if (c != null && _fEnabled != null && (bool)_fEnabled.GetValue(c) && _fMainUiActive != null)
+                        _fMainUiActive.SetValue(c, true);
                     _currentlyHiding = false;
                 }
             }

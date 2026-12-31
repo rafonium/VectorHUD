@@ -108,6 +108,7 @@ namespace VectorHUD.Integrations
         private FarBridge _farBridge;
         private TrajectoriesBridge _trjBridge;
         private MoarConicsBridge _mcBridge;
+        private VesselDeltaVProvider _dvProvider;
 
         static KerBridge()
         {
@@ -120,12 +121,13 @@ namespace VectorHUD.Integrations
             return _byId.TryGetValue(id ?? "", out var def) ? def : Catalog[0];
         }
 
-        public KerBridge(SystemHeatBridge shBridge, FarBridge farBridge = null, TrajectoriesBridge trjBridge = null, MoarConicsBridge mcBridge = null)
+        public KerBridge(SystemHeatBridge shBridge, FarBridge farBridge = null, TrajectoriesBridge trjBridge = null, MoarConicsBridge mcBridge = null, VesselDeltaVProvider dvProvider = null)
         {
             _shBridge = shBridge;
             _farBridge = farBridge;
             _trjBridge = trjBridge;
             _mcBridge = mcBridge;
+            _dvProvider = dvProvider;
             ResolveKerOnce();
         }
 
@@ -432,7 +434,17 @@ namespace VectorHUD.Integrations
                     fmt.AppendFixed(v.totalMass, 2); fmt.Append(" t");
                     break;
                 case "twr":
-                    if (v == null || v.VesselDeltaV == null || v.VesselDeltaV.OperatingStageInfo.Count == 0) { fmt.Append("--"); break; }
+                    if (v == null) { fmt.Append("--"); break; }
+                    if (_dvProvider != null)
+                    {
+                        _dvProvider.Poll(v);
+                        if (_dvProvider.ActiveStage.Valid)
+                            fmt.AppendFixed(_dvProvider.ActiveStage.TWRActual, 2);
+                        else
+                            fmt.Append("--");
+                        break;
+                    }
+                    if (v.VesselDeltaV == null || !v.VesselDeltaV.IsReady || v.VesselDeltaV.SimulationRunning || v.VesselDeltaV.OperatingStageInfo.Count == 0) { fmt.Append("--"); break; }
                     fmt.AppendFixed(v.VesselDeltaV.OperatingStageInfo[0].TWRActual, 2);
                     break;
                 case "ec":

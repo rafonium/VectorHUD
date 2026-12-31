@@ -32,6 +32,7 @@ namespace VectorHUD.Widgets
 
         private Action<double, double> _onSendToLaunch;
         private Action<int> _onSelectTuneNode;
+        private Action _onOpenReentryPlan;
 
         public bool IsOpen => _popup.IsOpen;
 
@@ -174,11 +175,17 @@ namespace VectorHUD.Widgets
             SwitchTab(_isTrackingStation ? 2 : 0);
         }
 
-        public void BindIntegrations(Action<double, double> onSendToLaunch, Action<int> onSelectTuneNode)
+        public void BindIntegrations(Action<double, double> onSendToLaunch, Action<int> onSelectTuneNode, Action onOpenReentryPlan = null)
         {
             _onSendToLaunch = onSendToLaunch;
             _onSelectTuneNode = onSelectTuneNode;
+            _onOpenReentryPlan = onOpenReentryPlan;
+            if (_hdrEntryBg != null)
+                _hdrEntryBg.gameObject.SetActive(!_isTrackingStation && _onOpenReentryPlan != null);
         }
+
+        private VectorRectGraphic _hdrEntryBg;
+        private TextMeshProUGUI _hdrEntryLbl;
 
         public void Open(int? forceTab = null)
         {
@@ -239,6 +246,12 @@ namespace VectorHUD.Widgets
                 if (i == 4 && !showBurst) _tabBgs[i].gameObject.SetActive(false);
                 x += widths[i] + 3f;
             }
+
+            // 1-click synergy bridge to NASA Deorbit / Reentry Planner!
+            VectorResources.CreateButton("PTab_Entry", h, "ENTRY", 7.4f, () => _onOpenReentryPlan?.Invoke(), out _hdrEntryBg, out _hdrEntryLbl);
+            VectorResources.SetButtonStyle(_hdrEntryBg, _hdrEntryLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
+            VectorResources.SetTopLeft(_hdrEntryBg.rectTransform, 366f, 4f, 44f, 18f);
+            _hdrEntryBg.gameObject.SetActive(false);
         }
 
         private void BuildBody()
