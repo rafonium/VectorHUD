@@ -36,6 +36,9 @@ namespace VectorHUD.Widgets
         private Action _onArmAutoGuid;
         private Func<ReentryBankController> _getBankCtrl;
         private Func<TaemHacController> _getTaemCtrl;
+        private Func<StarshipLandingController> _getStarshipCtrl;
+        private Func<ReentryRcsSupervisor> _getRcsSup;
+        private Func<PlaneModeController> _getPlaneMode;
         private Action _onBankConfigChanged;
         private Action _onManualFlip;
         private Action<int?> _onOpenPlanner;
@@ -158,7 +161,10 @@ namespace VectorHUD.Widgets
             Action<int?> onOpenPlanner = null,
             Func<bool> isArmed = null,
             Action onArmAutoGuid = null,
-            Func<TaemHacController> getTaemCtrl = null)
+            Func<TaemHacController> getTaemCtrl = null,
+            Func<PlaneModeController> getPlaneMode = null,
+            Func<StarshipLandingController> getStarshipCtrl = null,
+            Func<ReentryRcsSupervisor> getRcsSup = null)
         {
             _getTrjGuidActive = isActive;
             _getTrjGuidArmed = isArmed;
@@ -167,6 +173,9 @@ namespace VectorHUD.Widgets
             _onArmAutoGuid = onArmAutoGuid;
             _getBankCtrl = getBankCtrl;
             _getTaemCtrl = getTaemCtrl;
+            _getPlaneMode = getPlaneMode;
+            _getStarshipCtrl = getStarshipCtrl;
+            _getRcsSup = getRcsSup;
             _onBankConfigChanged = onBankConfigChanged;
             _onManualFlip = onManualFlip;
             _onOpenPlanner = onOpenPlanner;
@@ -431,7 +440,7 @@ namespace VectorHUD.Widgets
 
             _inpMaxOrbits = BuildCompactInput(inpWell.transform, "ORB", 224f, 25f, 22f, 28f, "12", v =>
             {
-                _cfg.ReentryMaxOrbitsScan = Mathf.Clamp(Mathf.RoundToInt(v), 1, 24);
+                _cfg.ReentryMaxOrbitsScan = Mathf.Clamp(Mathf.RoundToInt(v), 1, 64);
                 _cfg.ReentryForcedPass = -1; // Editing ORB restores PASS AUTO so new orbit window actually scans!
             });
 
@@ -633,8 +642,8 @@ namespace VectorHUD.Widgets
             }, out _autoRcsBg, out _autoRcsLbl);
             VectorResources.SetTopLeft(_autoRcsBg.rectTransform, 348f, 3f, 63f, 18f);
 
-            // Sub-row 2 (y=24..42): TAEM HAC / Runway End / Auto-Speedbrake / Handoff / Glideslope / Heading
-            VectorResources.CreateButton("TaemEn", ctrlWell.transform, "TAEM HAC", 6.6f, () =>
+            // Sub-row 2 (y=24..42): SKY GATE / Runway End / Auto-Speedbrake / Plane Mode / Glideslope / Heading
+            VectorResources.CreateButton("TaemEn", ctrlWell.transform, "SKY GATE", 6.6f, () =>
             {
                 _cfg.ReentryEnableTaemHac = !_cfg.ReentryEnableTaemHac;
                 NotifyBankConfigChanged();
@@ -658,10 +667,9 @@ namespace VectorHUD.Widgets
             }, out _autoBrkBg, out _autoBrkLbl);
             VectorResources.SetTopLeft(_autoBrkBg.rectTransform, 147f, 24f, 54f, 18f);
 
-            VectorResources.CreateButton("HandoffM", ctrlWell.transform, "HO:STCK", 6.5f, () =>
+            VectorResources.CreateButton("HandoffM", ctrlWell.transform, "PLANE", 6.5f, () =>
             {
-                _cfg.ReentryHandoffMode = _cfg.ReentryHandoffMode == 0 ? 1 : 0;
-                NotifyBankConfigChanged();
+                _getPlaneMode?.Invoke()?.Toggle(true);
                 SyncEnergyTab(false, FlightGlobals.ActiveVessel);
             }, out _handoffBg, out _handoffLbl);
             VectorResources.SetTopLeft(_handoffBg.rectTransform, 204f, 24f, 62f, 18f);
@@ -757,8 +765,12 @@ namespace VectorHUD.Widgets
 
             VectorResources.CreateButton("SplBtn", actWell.transform, "SPL", 7.4f, () =>
             {
-                _far?.ToggleSpoilers(FlightGlobals.ActiveVessel);
-                SyncFromBridge(FlightGlobals.ActiveVessel, false);
+                Vessel av = FlightGlobals.ActiveVessel;
+                if (_far != null && _far.IsInstalled)
+                    _far.ToggleSpoilers(av);
+                else if (av != null)
+                    ToggleStockAirbrakes(av);
+                SyncFromBridge(av, false);
             }, out _farSplBg, out _farSplLbl);
             VectorResources.SetTopLeft(_farSplBg.rectTransform, 357f, 44f, 51f, 21f);
 
@@ -766,6 +778,44 @@ namespace VectorHUD.Widgets
             _farFlapDnBg.gameObject.SetActive(hasFar);
             _farFlapUpBg.gameObject.SetActive(hasFar);
             _farSplBg.gameObject.SetActive(hasFar);
+        }
+
+        private static bool QueryStockAirbrakes(Vessel v, out bool anyDeployed)
+        {
+            anyDeployed = false;
+            if (v == null || v.Parts == null) return false;
+            bool found = false;
+            for (int i = 0; i < v.Parts.Count; i++)
+            {
+                Part p = v.Parts[i];
+                if (p == null || p.Modules == null) continue;
+                for (int j = 0; j < p.Modules.Count; j++)
+                {
+                    if (p.Modules[j] is ModuleAeroSurface mas)
+                    {
+                        found = true;
+                        if (mas.deploy) anyDeployed = true;
+                    }
+                }
+            }
+            return found;
+        }
+
+        private static void ToggleStockAirbrakes(Vessel v)
+        {
+            if (v == null || v.Parts == null) return;
+            QueryStockAirbrakes(v, out bool anyDeployed);
+            bool next = !anyDeployed;
+            for (int i = 0; i < v.Parts.Count; i++)
+            {
+                Part p = v.Parts[i];
+                if (p == null || p.Modules == null) continue;
+                for (int j = 0; j < p.Modules.Count; j++)
+                {
+                    if (p.Modules[j] is ModuleAeroSurface mas)
+                        mas.deploy = next;
+                }
+            }
         }
 
         // ==================== TAB 3: DSC (Auto Energy / 4-Band Descent Profile) ====================
@@ -1536,6 +1586,11 @@ namespace VectorHUD.Widgets
                             _fmt.Append(" N"); _fmt.AppendFixed(_trj.PlanNormalDv, 0); _fmt.Append(')');
                         }
                     }
+                    else if (_trj.PlanNodeCount >= 2 && Math.Abs(_trj.PlanNode1Dv.z) >= 2.0)
+                    {
+                        _fmt.Append(" (P"); _fmt.AppendFixed(_trj.PlanNode1Dv.z, 0, false, true);
+                        _fmt.Append("+R"); _fmt.AppendFixed(_trj.PlanRetroDv, 0); _fmt.Append(')');
+                    }
                     else
                     {
                         _fmt.Append(" m/s · γ"); _fmt.AppendFixed(_trj.PlanEntryGammaDeg, 1, false, true); _fmt.Append('°');
@@ -1606,13 +1661,21 @@ namespace VectorHUD.Widgets
             // Live Auto-Polar Aerodynamic Summary line
             if (_trj.HasEnergySolver && _trj.HasPolar)
             {
-                double taemKm = ReentryBankController.ResolveEffectiveTaemDistMeters(v != null ? v.mainBody : null, _cfg) * 0.001;
+                double taemKm = ReentryBankController.ResolveEffectiveTaemDistMeters(v != null ? v.mainBody : null, _cfg, _trj) * 0.001;
                 double crKm = _trj.PlanValid && _trj.PlanMaxCrossrangeKm > 0.5 ? _trj.PlanMaxCrossrangeKm : _trj.EstMaxCrossrangeKm;
                 _fmt.Clear();
                 _fmt.Append("L/D "); _fmt.AppendFixed(_trj.HypersonicLD, 2);
                 _fmt.Append(" · OPT "); _fmt.AppendFixed(_trj.BestLdAoADeg, 1);
                 _fmt.Append("° · CR ±"); _fmt.AppendFixed(crKm, 0);
-                _fmt.Append(" km · TAEM "); _fmt.AppendFixed(taemKm, 1); _fmt.Append(" km");
+                double gateAltKm = ReentryBankController.ResolveSkyGateAltMeters(v != null ? v.mainBody : null, _cfg) * 0.001;
+                if (gateAltKm > 0.5)
+                {
+                    _fmt.Append(" km · GATE "); _fmt.AppendFixed(gateAltKm, 0); _fmt.Append("km");
+                }
+                else
+                {
+                    _fmt.Append(" km · TAEM "); _fmt.AppendFixed(taemKm, 1); _fmt.Append(" km");
+                }
                 _fmt.Commit(_planPolarLineLbl);
                 _planPolarLineLbl.color = VectorResources.Accent;
             }
@@ -1669,11 +1732,38 @@ namespace VectorHUD.Widgets
                 _cfg.ReentryAoAModulation ? VectorResources.Ok : VectorResources.Line,
                 _cfg.ReentryAoAModulation ? VectorResources.Ok : VectorResources.FgMuted);
 
-            VectorResources.SetButtonStyle(_autoRcsBg, _autoRcsLbl,
-                _cfg.ReentryAutoRcsOff ? VectorResources.OkFill : VectorResources.Surface1,
-                _cfg.ReentryAutoRcsOff ? VectorResources.Ok : VectorResources.Line,
-                _cfg.ReentryAutoRcsOff ? VectorResources.Ok : VectorResources.FgMuted);
+            ReentryRcsSupervisor rcsSup = _getRcsSup != null ? _getRcsSup() : null;
+            RcsSupervisorStatus rcsSt = (_cfg.ReentryAutoRcsOff && rcsSup != null) ? rcsSup.Status : RcsSupervisorStatus.Idle;
+            string rcsBtnTxt = "A-RCS";
+            Color rcsFill = _cfg.ReentryAutoRcsOff ? VectorResources.OkFill : VectorResources.Surface1;
+            Color rcsBorder = _cfg.ReentryAutoRcsOff ? VectorResources.Ok : VectorResources.Line;
+            Color rcsFg = _cfg.ReentryAutoRcsOff ? VectorResources.Ok : VectorResources.FgMuted;
+            if (_cfg.ReentryAutoRcsOff && _getTrjGuidActive != null && _getTrjGuidActive())
+            {
+                switch (rcsSt)
+                {
+                    case RcsSupervisorStatus.StandbyOff:
+                        rcsBtnTxt = "RCS STBY";
+                        rcsFill = VectorResources.AccentFill; rcsBorder = VectorResources.Accent; rcsFg = VectorResources.Accent;
+                        break;
+                    case RcsSupervisorStatus.AssistOn:
+                        rcsBtnTxt = "RCS ASST";
+                        rcsFill = VectorResources.AmberFill; rcsBorder = VectorResources.Amber; rcsFg = VectorResources.Amber;
+                        break;
+                    case RcsSupervisorStatus.LockedOnUnstable:
+                        rcsBtnTxt = "RCS LOCK";
+                        rcsFill = VectorResources.AmberFill; rcsBorder = VectorResources.Amber; rcsFg = VectorResources.Amber;
+                        break;
+                    case RcsSupervisorStatus.PilotOverride:
+                        rcsBtnTxt = "RCS MAN";
+                        rcsFill = VectorResources.AccentFill; rcsBorder = VectorResources.Accent; rcsFg = VectorResources.Accent;
+                        break;
+                }
+            }
+            if (_autoRcsLbl.text != rcsBtnTxt) _autoRcsLbl.text = rcsBtnTxt;
+            VectorResources.SetButtonStyle(_autoRcsBg, _autoRcsLbl, rcsFill, rcsBorder, rcsFg);
 
+            _taemEnLbl.text = _cfg.ReentryVehicleClass == 1 ? "AUTO LAND" : "SKY GATE";
             VectorResources.SetButtonStyle(_taemEnBg, _taemEnLbl,
                 _cfg.ReentryEnableTaemHac ? VectorResources.OkFill : VectorResources.Surface1,
                 _cfg.ReentryEnableTaemHac ? VectorResources.Ok : VectorResources.Line,
@@ -1708,48 +1798,94 @@ namespace VectorHUD.Widgets
                 brkModulating ? VectorResources.Amber : (_cfg.ReentryAutoSpeedbrake ? VectorResources.Ok : VectorResources.Line),
                 brkModulating ? VectorResources.Amber : (_cfg.ReentryAutoSpeedbrake ? VectorResources.Ok : VectorResources.FgMuted));
 
-            _handoffLbl.text = _cfg.ReentryHandoffMode == 0 ? "HO:STCK" : "HO:AUTO";
+            PlaneModeController pm = _getPlaneMode != null ? _getPlaneMode() : null;
+            bool planeOn = pm != null && pm.IsEnabled;
+            _handoffLbl.text = planeOn ? "PLANE ON" : "PLANE";
             VectorResources.SetButtonStyle(_handoffBg, _handoffLbl,
-                _cfg.ReentryHandoffMode == 0 ? VectorResources.AccentFill : VectorResources.AmberFill,
-                _cfg.ReentryHandoffMode == 0 ? VectorResources.Accent : VectorResources.Amber,
-                _cfg.ReentryHandoffMode == 0 ? VectorResources.Accent : VectorResources.Amber);
+                planeOn ? VectorResources.OkFill : VectorResources.Surface1,
+                planeOn ? VectorResources.Ok : VectorResources.Line,
+                planeOn ? VectorResources.Ok : VectorResources.FgMuted);
 
             ReentryBankController bc = _getBankCtrl != null ? _getBankCtrl() : null;
             bool constrained = (bc != null && bc.IsPathConstrained) || _trj.PathConstraintActive;
             _corridorChart.UpdateFromBridge(_trj, v, constrained);
 
-            bool taemLive = sturn && bc != null && bc.IsTerminalExtensionActive && tc != null && tc.Phase != TaemPhase.Inactive;
-            if (taemLive)
+            StarshipLandingController sc = _getStarshipCtrl != null ? _getStarshipCtrl() : null;
+            bool starshipLive = sturn && _cfg.ReentryVehicleClass == 1 && sc != null && sc.Phase != StarshipPhase.Inactive && v != null;
+            bool manualIlsPostHandoff = _cfg.ReentryVehicleClass == 0 && tc != null && tc.Phase == TaemPhase.HandedOff && v != null && !v.LandedOrSplashed;
+            bool taemLive = !starshipLive && ((sturn && _cfg.ReentryVehicleClass == 0 && bc != null && bc.IsTerminalExtensionActive && tc != null && tc.Phase != TaemPhase.Inactive) || manualIlsPostHandoff);
+
+            if (starshipLive)
             {
-                // Seamless ILS / TAEM HUD mode during Terminal Acquisition, HAC Turn, and Final Approach!
+                Color pCol, pFill;
+                string pTxt;
+                switch (sc.Phase)
+                {
+                    case StarshipPhase.SkydiverGlide: pTxt = "SKYDIVE GLIDE"; pCol = VectorResources.Accent; pFill = VectorResources.AccentFill; break;
+                    case StarshipPhase.FlipManeuver:  pTxt = "FLIP MANEUVER"; pCol = VectorResources.Amber;  pFill = VectorResources.AmberFill;  break;
+                    case StarshipPhase.PoweredLanding: pTxt = "POWERED LAND"; pCol = VectorResources.Ok;     pFill = VectorResources.OkFill;     break;
+                    default:                          pTxt = "TOUCHDOWN";     pCol = VectorResources.Ok;     pFill = VectorResources.OkFill;     break;
+                }
+                _guidPhaseLbl.text = pTxt;
+                VectorResources.SetButtonStyle(_guidPhaseBg, _guidPhaseLbl, pFill, pCol, pCol);
+
+                if (sc.Phase == StarshipPhase.FlipManeuver || sc.Phase == StarshipPhase.PoweredLanding)
+                {
+                    _fmt.Clear(); _fmt.Append("THR "); _fmt.AppendInt(Mathf.RoundToInt(sc.CommandedThrottle * 100f)); _fmt.Append('%');
+                    _fmt.Commit(_nextFlipLbl);
+                    VectorResources.SetButtonStyle(_nextFlipBg, _nextFlipLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
+                }
+                else
+                {
+                    _fmt.Clear(); _fmt.Append("FLIP "); _fmt.AppendFixed(sc.FlipAltMeters, 0); _fmt.Append('m');
+                    _fmt.Commit(_nextFlipLbl);
+                    VectorResources.SetButtonStyle(_nextFlipBg, _nextFlipLbl, VectorResources.WellBg, VectorResources.Line, VectorResources.Accent);
+                }
+
+                _gaugeTopTag.text = "TILT";
+                _gaugeBotTag.text = "LZ";
+                float tiltClamped = Mathf.Clamp((float)sc.TiltFromUpDeg, 0f, 90f);
+                float lzClamped = Mathf.Clamp((float)(sc.DistToLzMeters * 0.05), 0f, 90f);
+                _bankGauge.SetState(true, ReentryBankPhase.Terminal, 90f, 0f, tiltClamped, 0f, lzClamped, 15f);
+
+                _fmt.Clear(); _fmt.AppendFixed(sc.TiltFromUpDeg, 1); _fmt.Append("° UP"); _fmt.Commit(_gaugeBankLbl);
+                _fmt.Clear(); AppendCompactDist(sc.DistToLzMeters); _fmt.Commit(_gaugeCorrLbl);
+
+                _fmt.Clear();
+                _fmt.Append("AGL "); AppendCompactDist(sc.LegAltMeters);
+                _fmt.Append(" · V "); _fmt.AppendFixed(sc.VertSpeedMs, 1, false, true); _fmt.Append("m/s");
+                _fmt.Commit(_enAoALbl);
+
+                _fmt.Clear();
+                _fmt.Append("H-SPD "); _fmt.AppendFixed(sc.HorizSpeedMs, 1);
+                _fmt.Append(" · LZ "); AppendCompactDist(sc.DistToLzMeters);
+                _fmt.Commit(_enErrLbl);
+                _enErrLbl.color = sc.DistToLzMeters < 25.0 ? VectorResources.Ok : VectorResources.Fg2;
+
+                _fmt.Clear();
+                _fmt.Append("TWR "); _fmt.AppendFixed(sc.LiveTwr, 2);
+                _fmt.Append(" · FLIP "); _fmt.AppendFixed(sc.FlipAltMeters, 0); _fmt.Append('m');
+                _fmt.Commit(_enHeatLbl);
+                _enHeatLbl.color = sc.LiveTwr < 1.25 ? VectorResources.Danger : VectorResources.Fg2;
+
+                _enBiasLbl.text = sc.Phase == StarshipPhase.SkydiverGlide ? "BELLY-FLOP -> FLIP -> LAND" : "50Hz POWERED LANDING";
+            }
+            else if (taemLive)
+            {
+                // Seamless ILS / Sky Gate HUD mode during TO LINE acquisition AND manual post-handoff Cone/Final flight!
                 Color pCol, pFill;
                 _fmt.Clear();
                 switch (tc.Phase)
                 {
                     case TaemPhase.Acquisition:
-                        _fmt.Append("TAEM ACQ · R");
+                        _fmt.Append("TO GATE · R");
                         if (tc.ActiveRunwayNumber < 10) _fmt.Append('0');
                         _fmt.AppendInt(tc.ActiveRunwayNumber);
                         pCol = VectorResources.Accent; pFill = VectorResources.AccentFill;
                         break;
-                    case TaemPhase.HacTurn:
-                        _fmt.Append(tc.HacSide >= 0 ? "HAC R · R" : "HAC L · R");
-                        if (tc.ActiveRunwayNumber < 10) _fmt.Append('0');
-                        _fmt.AppendInt(tc.ActiveRunwayNumber);
-                        pCol = VectorResources.Amber; pFill = VectorResources.AmberFill;
-                        break;
-                    case TaemPhase.FinalApproach:
-                        _fmt.Append(tc.HandoffReady ? "HANDOFF RDY" : "FINAL · RWY ");
-                        if (!tc.HandoffReady)
-                        {
-                            if (tc.ActiveRunwayNumber < 10) _fmt.Append('0');
-                            _fmt.AppendInt(tc.ActiveRunwayNumber);
-                        }
-                        pCol = VectorResources.Ok; pFill = VectorResources.OkFill;
-                        break;
                     default:
-                        _fmt.Append("PILOT CTRL");
-                        pCol = VectorResources.Fg2; pFill = VectorResources.WellBg;
+                        _fmt.Append(planeOn ? "PILOT · PLANE" : "PILOT CTRL");
+                        pCol = VectorResources.Ok; pFill = VectorResources.OkFill;
                         break;
                 }
                 _fmt.Commit(_guidPhaseLbl);
@@ -1811,7 +1947,7 @@ namespace VectorHUD.Widgets
 
                 _fmt.Clear();
                 _fmt.Append(tc.ActiveRunway.IsLive3D ? "LIVE 3D · " : "CFG RWY · ");
-                _fmt.Append(_cfg.ReentryHandoffMode == 0 ? "STICK HO" : "AUTO HO");
+                _fmt.Append(planeOn ? "A/D ROL · Q/E YAW" : "GATE HANDOFF");
                 _fmt.Commit(_enBiasLbl);
             }
             else if (sturn && bc != null)
@@ -1908,7 +2044,7 @@ namespace VectorHUD.Widgets
                 _enHeatLbl.text = "HEAT -- · PK --";
             }
 
-            if (!taemLive)
+            if (!taemLive && !starshipLive)
             {
                 if (_trj.HasTarget && _trj.HasImpact)
                 {
@@ -2061,11 +2197,38 @@ namespace VectorHUD.Widgets
             }
             else
             {
+                Vessel av = FlightGlobals.ActiveVessel;
+                _farFlapDnBg.gameObject.SetActive(false);
+                _farFlapUpBg.gameObject.SetActive(false);
+                bool hasBrk = QueryStockAirbrakes(av, out bool brkOn);
+                _farSplBg.gameObject.SetActive(hasBrk);
+                if (hasBrk)
+                {
+                    _farSplLbl.text = brkOn ? "BRK ON" : "BRK";
+                    VectorResources.SetButtonStyle(_farSplBg, _farSplLbl,
+                        brkOn ? VectorResources.AmberFill : VectorResources.Surface1,
+                        brkOn ? VectorResources.Amber : VectorResources.Line,
+                        brkOn ? VectorResources.Amber : VectorResources.FgMuted);
+                }
+
                 _fmt.Clear();
-                _fmt.Append(_trj.AeroModelName); _fmt.Append(" · ");
-                _fmt.AppendFixed(_trj.SolveMs, 2); _fmt.Append(" ms");
+                _fmt.Append(_trj.AeroModelName);
+                if (av != null && av.dynamicPressurekPa > 0.01 && av.srfSpeed > 5.0)
+                {
+                    KerBridge.ComputeStockSignedAoASlip(av, out double sAoa, out _);
+                    _fmt.Append(" · AoA "); _fmt.AppendFixed(sAoa, 1, false, true); _fmt.Append("°");
+                    if (_trj.HasPolar)
+                    {
+                        _fmt.Append(" · L/D "); _fmt.AppendFixed(av.mach > 4.0 ? _trj.HypersonicLD : _trj.SupersonicLD, 2);
+                    }
+                    _aeroLineLbl.color = VectorResources.Fg2;
+                }
+                else
+                {
+                    _fmt.Append(" · "); _fmt.AppendFixed(_trj.SolveMs, 2); _fmt.Append(" ms");
+                    _aeroLineLbl.color = VectorResources.FgMuted;
+                }
                 _fmt.Commit(_aeroLineLbl);
-                _aeroLineLbl.color = VectorResources.FgMuted;
             }
         }
 

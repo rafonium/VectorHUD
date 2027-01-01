@@ -179,7 +179,7 @@ namespace VectorHUD.Core
         public bool ReentryAutoRcsOff = true;            // Auto-disable RCS once aero surfaces have full authority (q >= 2 kPa)
         public int ReentryHandoffMode = 0;               // 0=StickOverride (+ DH safety), 1=AutoDisengage at Final Gate
         public int ReentryRunwayEndPref = 0;             // 0=AUTO (best entry alignment), 1=RWY A (e.g. 09), 2=RWY B (e.g. 27)
-        public float ReentryGlideslopeDeg = 8.0f;        // Magnitude in degrees (8.0 -> -8.0 deg ILS glideslope)
+        public float ReentryGlideslopeDeg = 12.0f;       // Magnitude in degrees (12.0 -> -12.0 deg Shuttle spaceplane glideslope)
         public float ReentryCustomRunwayHdgDeg = 90.0f;  // Used only for custom map-picked targets outside KSC/KSCSwitcher
 
         // Stock HUD & Mod UI visibility flags
@@ -264,6 +264,7 @@ namespace VectorHUD.Core
             SetDefaultShortcut("hud.reentry", false, true, false, KeyCode.T, true, 30, "REENTRY");
             SetDefaultShortcut("act.execnode", false, true, false, KeyCode.X, true, 40, "EXEC");
             SetDefaultShortcut("act.killrot", false, true, false, KeyCode.K, false, 45, "HOLD");
+            SetDefaultShortcut("sys.planemode", false, true, false, KeyCode.P, false, 48, "PLANE");
             SetDefaultShortcut("sys.solar", false, true, false, KeyCode.None, false, 50, "SOLAR");
             SetDefaultShortcut("mj.landing", false, true, false, KeyCode.L, true, 60, "LAND");
             SetDefaultShortcut("mj.docking", false, true, false, KeyCode.D, true, 70, "DOCK");
@@ -478,8 +479,8 @@ namespace VectorHUD.Core
                         if (n.HasValue("ReentryDvMode") && int.TryParse(n.GetValue("ReentryDvMode"), out int rdm)) ReentryDvMode = Mathf.Clamp(rdm, 0, 1);
                         if (n.HasValue("ReentrySearchMode") && int.TryParse(n.GetValue("ReentrySearchMode"), out int rsm)) ReentrySearchMode = Mathf.Clamp(rsm, 0, 1);
                         if (n.HasValue("ReentryMaxNodes") && int.TryParse(n.GetValue("ReentryMaxNodes"), out int rmn)) ReentryMaxNodes = Mathf.Clamp(rmn, 1, 2);
-                        if (n.HasValue("ReentryMaxOrbitsScan") && int.TryParse(n.GetValue("ReentryMaxOrbitsScan"), out int rmo)) ReentryMaxOrbitsScan = Mathf.Clamp(rmo, 1, 24);
-                        if (n.HasValue("ReentryForcedPass") && int.TryParse(n.GetValue("ReentryForcedPass"), out int rfp)) ReentryForcedPass = Mathf.Clamp(rfp, -1, 23);
+                        if (n.HasValue("ReentryMaxOrbitsScan") && int.TryParse(n.GetValue("ReentryMaxOrbitsScan"), out int rmo)) ReentryMaxOrbitsScan = Mathf.Clamp(rmo, 1, 64);
+                        if (n.HasValue("ReentryForcedPass") && int.TryParse(n.GetValue("ReentryForcedPass"), out int rfp)) ReentryForcedPass = Mathf.Clamp(rfp, -1, 63);
                         if (n.HasValue("ReentryMaxG") && float.TryParse(n.GetValue("ReentryMaxG"), out float rmg)) ReentryMaxG = Mathf.Clamp(rmg, 1.8f, 15f);
                         if (n.HasValue("ReentryTaemDistKm") && float.TryParse(n.GetValue("ReentryTaemDistKm"), out float rtd)) ReentryTaemDistKm = Mathf.Clamp(rtd, 0f, 250f);
                         ReadBool(n, "ReentryOnlineAeroBias", ref ReentryOnlineAeroBias);
@@ -641,6 +642,9 @@ namespace VectorHUD.Core
                         }
                     }
                 }
+                // Ensure newly added built-in commands receive clean default strip label & hotkey on existing configs
+                if (!Shortcuts.ContainsKey("sys.planemode"))
+                    SetDefaultShortcut("sys.planemode", false, true, false, KeyCode.P, false, 48, "PLANE");
             }
             catch (Exception ex)
             {

@@ -22,6 +22,8 @@ namespace VectorHUD.Core
     /// </summary>
     public sealed class TaemHacController : ITaemTerminalGuidance
     {
+        public const double ImaginaryLineWindowMeters = 1000.0; // +/-1 km lateral capture window on Imaginary Runway Line
+
         // Live read-only telemetry for HUD / ILS / 3D Overlay (0 B GC)
         public TaemPhase Phase { get; private set; } = TaemPhase.Inactive;
         public RunwayDefinition ActiveRunway { get; private set; }
@@ -31,6 +33,8 @@ namespace VectorHUD.Core
         public int HacSide { get; private set; } = 1; // +1 = Right HAC (right turn), -1 = Left HAC (left turn)
         public double HacRadiusMeters { get; private set; } = 3200.0;
         public double FafDistMeters { get; private set; } = 8500.0;
+        public double SkyGateAltMeters { get; private set; } = 10000.0;
+        public bool InsideLineWindow { get; private set; }
 
         public double DistToThresholdMeters { get; private set; }
         public double LocalizerOffsetMeters { get; private set; } // + = right of centerline, - = left
@@ -69,10 +73,6 @@ namespace VectorHUD.Core
         private double _cachedTgtLat = double.NaN;
         private double _cachedTgtLon = double.NaN;
         private double _cachedCustomHdg = double.NaN;
-        private bool _hacCommitted;
-        private bool _inFinal;
-        private int _bleedOrbitsDone;
-        private bool _bleedBacksideSeen;
 
         // Cached vessel airbrakes (refreshed ONLY on vessel or part-count change -> 0 B/frame!)
         private Guid _brakeVesselId;
@@ -94,10 +94,7 @@ namespace VectorHUD.Core
             _gammaErrInt = 0.0;
             _runwayLocked = false;
             _nearRefreshed = false;
-            _hacCommitted = false;
-            _inFinal = false;
-            _bleedOrbitsDone = 0;
-            _bleedBacksideSeen = false;
+            InsideLineWindow = false;
             HandoffReady = false;
             HandoffTriggered = false;
             HandoffReason = string.Empty;
@@ -112,8 +109,7 @@ namespace VectorHUD.Core
             _cachedTgtLon = double.NaN;
             _runwayLocked = false;
             _nearRefreshed = false;
-            _hacCommitted = false;
-            _inFinal = false;
+            InsideLineWindow = false;
         }
 
         /// <summary>
@@ -149,8 +145,7 @@ namespace VectorHUD.Core
                 _cachedCustomHdg = cfg.ReentryCustomRunwayHdgDeg;
                 _nearRefreshed = false;
                 _runwayLocked = false;
-                _hacCommitted = false;
-                _inFinal = false;
+                InsideLineWindow = false;
                 ActiveRunway = RunwayDetector.ResolveRunwayForTarget(body, trj.TargetLat, trj.TargetLon, cfg.ReentryCustomRunwayHdgDeg);
             }
 
@@ -182,12 +177,13 @@ namespace VectorHUD.Core
             ActiveRunwayHeadingDeg = rwyHdg;
             TargetGlideslopeDeg = Mathf.Clamp(cfg.ReentryGlideslopeDeg, 3f, 22f);
 
-            // Compute nominal geometry for overlay even prior to TAEM entry so pilot can preview HAC/centerline
-            if (Phase == TaemPhase.Inactive)
+            // Compute nominal geometry & live manual ILS telemetry whenever not actively guiding Stage 1
+            // so the 3D Runway/Sky Gate/Cone overlay AND ILS LOC/GS gauges remain live after pilot handoff!
+            if (Phase == TaemPhase.Inactive || Phase == TaemPhase.HandedOff)
                 ComputeNominalGeometry(v, body, thrLat, thrLon, thrAlt, rwyHdg, TargetGlideslopeDeg);
 
             OverlayValid = allowOverlay && cfg.ReentryEnableTaemHac && cfg.ReentryVehicleClass == 0 && ActiveRunway.Valid;
-            bool shouldShowOverlay = OverlayValid && (Phase != TaemPhase.Inactive || distToRwyM < Math.Max(45000.0, body.Radius * 0.045) || MapView.MapIsEnabled);
+            bool shouldShowOverlay = OverlayValid && (Phase != TaemPhase.Inactive || distToRwyM < Math.Max(65000.0, body.Radius * 0.045) || MapView.MapIsEnabled);
 
             float now = Time.unscaledTime;
             if (shouldShowOverlay && (now >= _nextOverlayPushTime || !_lastOverlayPushedActive))
@@ -211,8 +207,10 @@ namespace VectorHUD.Core
         }
 
         /// <summary>
-        /// ITaemTerminalGuidance implementation called by ReentryBankController once entering TAEM gate.
-        /// Computes exact zero-sideslip (noseDir, dorsalDir) for TAEM ACQ -> HAC -> Final Approach -> Handoff.
+        /// ITaemTerminalGuidance implementation called by ReentryBankController once entering TAEM zone.
+        /// Guides Spaceplanes cleanly into the +/-1 km Imaginary-Line Sky Gate (@ 10 km RSS / 5 km Kerbin),
+        /// then performs an immediate, clean Pilot Handoff (letting the pilot fly the Alignment Cone & Final
+        /// Approach manually with Plane Mode + 3D Runway/Cone/ILS overlay active!).
         /// </summary>
         public bool TryComputeTerminalAttitude(
             Vessel v,
@@ -223,8 +221,9 @@ namespace VectorHUD.Core
         {
             noseDir = Vector3.zero;
             dorsalDir = Vector3.zero;
+            HandoffTriggered = false;
 
-            // Only engage runway TAEM/HAC for Spaceplane class (0) when enabled and a target exists!
+            // Only engage Sky Gate acquisition for Spaceplane class (0) when enabled and a target exists!
             if (v == null || v.mainBody == null || trj == null || cfg == null ||
                 !cfg.ReentryEnableTaemHac || cfg.ReentryVehicleClass != 0 || !trj.HasTarget || v.LandedOrSplashed)
             {
@@ -238,6 +237,15 @@ namespace VectorHUD.Core
 
             RefreshRunwayAndOverlay(v, trj, cfg, allowOverlay: true);
             if (!ActiveRunway.Valid) return false;
+
+            // Already handed off at Sky Gate: keep 3D overlay + live ILS telemetry updated via RefreshRunwayAndOverlay,
+            // never fight pilot inputs, and never re-trigger handoff!
+            if (Phase == TaemPhase.HandedOff)
+            {
+                ReleaseSpeedbrakes();
+                HandoffReady = false;
+                return false;
+            }
 
             CelestialBody body = v.mainBody;
             double nowUT = Planetarium.GetUniversalTime();
@@ -317,200 +325,136 @@ namespace VectorHUD.Core
             if (DistToThresholdMeters < 28000.0)
                 _runwayLocked = true;
 
-            // Scale FAF distance & nominal HAC radius by planet scale (RSS Earth ~9 km / 3.5 km; Stock Kerbin ~4.5 km / 1.6 km)
-            double fafDist = ClampD(body.Radius * 0.00145, 4200.0, 9500.0);
-            double nomHacR = ClampD(body.Radius * 0.00055, 1550.0, 3600.0);
+            // Sky Gate Acquisition (TO LINE) -> Clean Pilot Handoff right at the +/-1 km Imaginary-Line Sky Gate!
+            // Pilot manually flies the Alignment Cone & ILS Final Approach using Plane Mode + 3D Runway/Cone Overlay.
+            double fafDist = ClampD(body.Radius * 0.0010, 4800.0, 6800.0);
+            double baseHacR = ClampD(body.Radius * 0.00044, 1850.0, 2850.0);
+            double maxHacR = Math.Max(baseHacR * 2.8, ClampD(body.Radius * 0.00145, 3800.0, 9200.0));
+            double skyGateAlt = body.atmosphere ? ClampD(body.atmosphereDepth * 0.0715, 4200.0, 10000.0) : 5000.0;
             FafDistMeters = fafDist;
+            SkyGateAltMeters = skyGateAlt;
 
-            // Compute aerodynamic turn-radius floor at current speed for 36 deg safe bank
-            double minTurnR = (vHoriz * vHoriz) / Math.Max(1.0, gLocal * Math.Tan(36.0 * (Math.PI / 180.0)));
+            double hFafTarget = fafDist * Math.Tan(gsRad);
+            double minSafeConeAlt = hFafTarget + Math.Max(1800.0, baseHacR * 0.78);
+            double altAboveFaf = Math.Max(0.0, hAgl - hFafTarget);
+            double minTurnR = (vHoriz * vHoriz) / Math.Max(1.0, gLocal * Math.Tan(42.0 * (Math.PI / 180.0)));
 
-            // Select HAC side (Right=+1, Left=-1) before committing to HAC
-            if (!_hacCommitted && !_inFinal)
-            {
-                double remR = EstimateHacTotalPath(xAlong, yRight, fafDist, nomHacR, +1);
-                double remL = EstimateHacTotalPath(xAlong, yRight, fafDist, nomHacR, -1);
-                HacSide = remR <= remL ? 1 : -1;
-            }
+            // Imaginary Runway Line +/-1 km Sky Gate capture window centered around FAF (-fafDist, 0)
+            double dxGate = xAlong + fafDist;
+            double distToSkyGate = Math.Sqrt(dxGate * dxGate + yRight * yRight);
+            bool nearKscGateX = xAlong >= -(fafDist + Math.Max(3000.0, baseHacR * 1.15)) && xAlong <= Math.Max(2200.0, baseHacR * 0.85);
+            InsideLineWindow = Math.Abs(yRight) <= ImaginaryLineWindowMeters && nearKscGateX;
 
-            // Compute provisional HAC path & specific energy balance
-            double provR = _hacCommitted ? HacRadiusMeters : ClampD(Math.Max(nomHacR, minTurnR * 1.08), nomHacR * 0.70, nomHacR * 1.60);
-            ComputeHacKinematics(xAlong, yRight, fafDist, provR, HacSide,
-                out double hacCx, out double hacCy, out double distToHacCenter,
-                out double wp1X, out double wp1Y, out double distToWp1, out double arcRad);
+            // Keep 3D Cone overlay sized realistically for pilot visual reference!
+            double altRadiusSlope = Math.Abs(TrackErrDeg) > 105.0 ? 0.38 : 0.22;
+            HacSide = ChooseSkyGateConeSide(TrackErrDeg, yRight);
+            HacRadiusMeters = ClampD(Math.Max(baseHacR * 0.86 + altAboveFaf * altRadiusSlope, minTurnR * 1.05), baseHacR * 0.70, maxHacR);
 
-            double pathRemM = _inFinal
-                ? Math.Max(0.0, distBeforeAim)
-                : (distToWp1 + provR * arcRad + fafDist);
+            ComputeHacKinematics(xAlong, yRight, fafDist, HacRadiusMeters, HacSide,
+                out double hacCx, out double hacCy, out _,
+                out double wp1X, out double wp1Y, out _, out double arcRad);
 
-            // Specific energy E = h + V^2 / (2g) vs nominal glide path energy
-            double targetFinalV = 98.0; // ~98 m/s (~190 kt) comfortable spaceplane approach speed
-            double taemSlope = Math.Tan(gsRad * (_inFinal ? 1.0 : 1.12));
-            double eRef = pathRemM * taemSlope + (targetFinalV * targetFinalV) / (2.0 * Math.Max(0.5, gLocal));
+            double hGsTarget = Math.Max(0.0, distBeforeAim) * Math.Tan(gsRad);
+            GlideslopeAltErrMeters = hAgl - hGsTarget;
+
+            double estConeArcM = HacRadiusMeters * (Math.Abs(TrackErrDeg) < 55.0 ? 2.0 * Math.PI : Math.Max(Math.PI, arcRad));
+            double pathRemM = distToSkyGate + estConeArcM + fafDist;
+            double targetFinalV = 98.0;
+            double eRef = pathRemM * Math.Tan(gsRad * 1.08) + (targetFinalV * targetFinalV) / (2.0 * Math.Max(0.5, gLocal));
             double eAct = Math.Max(0.0, hAgl) + (airSpd * airSpd) / (2.0 * Math.Max(0.5, gLocal));
             EnergyErrMeters = eAct - eRef;
-
-            // Dynamically modulate HAC radius with energy surplus/deficit (rate-limited for butter-smooth turns!)
-            double desiredHacR = ClampD(Math.Max(nomHacR + EnergyErrMeters * 0.30, minTurnR * 1.06), nomHacR * 0.65, nomHacR * 1.65);
-            if (_hacCommitted)
-                HacRadiusMeters = MoveTowardsD(HacRadiusMeters, desiredHacR, 90.0 * dt);
-            else
-                HacRadiusMeters = desiredHacR;
-
-            // Recompute exact HAC geometry with active HacRadiusMeters
-            ComputeHacKinematics(xAlong, yRight, fafDist, HacRadiusMeters, HacSide,
-                out hacCx, out hacCy, out distToHacCenter,
-                out wp1X, out wp1Y, out distToWp1, out arcRad);
 
             // Update 3D Overlay Lat/Lon/Alt coordinates for Map & Flight overlays
             UpdateOverlayCoords(body, aimLat, aimLon, thrAlt, rwyHdgDeg, fafDist, hacCx, hacCy, wp1X, wp1Y, gsRad);
 
-            // Phase transitions: Acquisition -> HacTurn -> FinalApproach (with Straight-In shortcut & High-Energy HAC Bleed Orbit!)
-            double hGsTarget = Math.Max(0.0, distBeforeAim) * Math.Tan(gsRad);
-            GlideslopeAltErrMeters = hAgl - hGsTarget;
+            // Check immediate clean Pilot Handoff triggers at Sky Gate (or safety/override conditions):
+            bool reachedSkyGate = InsideLineWindow || distToSkyGate <= Math.Max(1100.0, vHoriz * 3.0);
+            bool nearRunwayPastGate = DistToThresholdMeters < 2200.0 || (xAlong > -fafDist * 0.45 && Math.Abs(yRight) <= 1200.0 && hAgl < minSafeConeAlt);
+            bool lowAltAligned = hAgl < minSafeConeAlt && xAlong < -1600.0 && Math.Abs(yRight) <= 1200.0 && Math.Abs(TrackErrDeg) < 42.0;
 
-            // Track completed 360-deg bleed orbits on HAC so high-energy entries spiral down safely (max 2 bleed orbits)
-            if (_hacCommitted && !_inFinal)
+            HandoffReady = distToSkyGate < 22000.0 || DistToThresholdMeters < 22000.0;
+
+            if (reachedSkyGate)
             {
-                if (xAlong < -fafDist - HacRadiusMeters * 0.75)
-                    _bleedBacksideSeen = true;
-                else if (_bleedBacksideSeen && xAlong > -fafDist - HacRadiusMeters * 0.25 && Math.Abs(yRight) < HacRadiusMeters * 0.55)
-                {
-                    _bleedOrbitsDone++;
-                    _bleedBacksideSeen = false;
-                }
+                TriggerHandoff("SKY GATE REACHED — PILOT HANDOFF");
+                return false;
+            }
+            if (hAgl <= 450.0)
+            {
+                TriggerHandoff("LOW ALTITUDE — PILOT HANDOFF");
+                return false;
+            }
+            if (nearRunwayPastGate || lowAltAligned)
+            {
+                TriggerHandoff("APPROACH GATE — PILOT HANDOFF");
+                return false;
+            }
+            if (HandoffReady && IsHumanStickOverrideActive())
+            {
+                TriggerHandoff("PILOT OVERRIDE — MANUAL CONTROL");
+                return false;
             }
 
-            bool tooHighForFinal = GlideslopeAltErrMeters > 680.0 && hAgl > 1800.0 && _bleedOrbitsDone < 2;
+            // Stage 1 (TO LINE): Smooth energy-preserving glide directly into the +/-1 km Imaginary Runway Line Sky Gate!
+            Phase = TaemPhase.Acquisition;
+            bool lowEnergyStretch = hAgl < minSafeConeAlt + 1500.0 && EnergyErrMeters < -150.0;
+            double maxSafeTurnBank = lowEnergyStretch ? 26.0 : (CurrentEasMs < 105.0 ? 32.0 : 42.0);
+            double minGlideRad = lowEnergyStretch ? -3.0 * (Math.PI / 180.0) : -4.5 * (Math.PI / 180.0);
 
-            bool straightInEligible =
-                !tooHighForFinal &&
-                xAlong < -fafDist * 0.38 &&
-                Math.Abs(yRight) < 1650.0 &&
-                Math.Abs(TrackErrDeg) < 32.0 &&
-                EnergyErrMeters < 1800.0;
+            TargetEasMs = ClampD(150.0 + (distToSkyGate * 0.0018), 140.0, 230.0);
+            double aimX = xAlong < -(fafDist + 2000.0)
+                ? Math.Min(-fafDist, xAlong + Math.Max(4500.0, Math.Abs(yRight) * 1.35))
+                : -fafDist;
+            double desTrack = Math.Atan2(0.0 - yRight, aimX - xAlong);
+            double errRad = WrapPi(desTrack - trackErrRad);
+            double bankCmdDeg = ClampD(errRad * (180.0 / Math.PI) * 1.50, -maxSafeTurnBank, maxSafeTurnBank);
 
-            bool readyForFinal =
-                straightInEligible ||
-                (!tooHighForFinal &&
-                 _hacCommitted &&
-                 xAlong < -900.0 &&
-                 xAlong > -fafDist - HacRadiusMeters * 0.45 &&
-                 Math.Abs(yRight) < Math.Max(950.0, HacRadiusMeters * 0.38) &&
-                 Math.Abs(TrackErrDeg) < 24.0);
-
-            if (readyForFinal)
-                _inFinal = true;
-
-            if (_inFinal)
+            // Protect arrival altitude toward skyGateAlt (~10 km RSS / ~5 km Kerbin) — NEVER dive prematurely!
+            double gammaCmdRad;
+            if (hAgl > skyGateAlt + 900.0)
             {
-                Phase = TaemPhase.FinalApproach;
-            }
-            else if (_hacCommitted || distToHacCenter <= HacRadiusMeters * 1.24 || distToWp1 <= Math.Max(900.0, vHoriz * 5.0))
-            {
-                _hacCommitted = true;
-                Phase = TaemPhase.HacTurn;
+                double reqGamma = -Math.Atan2(hAgl - skyGateAlt, Math.Max(3000.0, distToSkyGate));
+                gammaCmdRad = ClampD(reqGamma, -20.0 * (Math.PI / 180.0), minGlideRad);
             }
             else
             {
-                Phase = TaemPhase.Acquisition;
-            }
-
-            // Compute desired bank angle (deg, + = right wing down) and desired flight-path angle (gammaCmdRad)
-            double bankCmdDeg;
-            double gammaCmdRad;
-
-            if (Phase == TaemPhase.Acquisition)
-            {
-                TargetEasMs = ClampD(155.0 + (distToWp1 * 0.002), 140.0, 230.0);
-                // Steer smoothly toward tangent point WP1
-                double toWpX = wp1X - xAlong;
-                double toWpY = wp1Y - yRight;
-                double desTrack = Math.Atan2(toWpY, toWpX);
-                double errRad = WrapPi(desTrack - trackErrRad);
-                bankCmdDeg = ClampD(errRad * (180.0 / Math.PI) * 1.55, -42.0, 42.0);
-
-                // Altitude-energy profile FPA
-                double hProf = pathRemM * Math.Tan(gsRad * 1.10);
-                double hErr = hAgl - hProf;
-                gammaCmdRad = -(gsRad * 1.10) - ClampD(hErr / Math.Max(4500.0, pathRemM * 0.45), -0.10, 0.14);
-            }
-            else if (Phase == TaemPhase.HacTurn)
-            {
-                TargetEasMs = 132.0;
-                // Coordinated orbit around HAC cylinder (Cx, Cy, R) with radial error feedback
-                double rx = xAlong - hacCx;
-                double ry = yRight - hacCy;
-                double rCur = Math.Max(50.0, Math.Sqrt(rx * rx + ry * ry));
-                double rErr = rCur - HacRadiusMeters; // + = outside cylinder -> need tighter turn toward C!
-                double rDot = (rx * vFwd + ry * vRight) / rCur;
-
-                // Feed-forward coordinated bank for cylinder radius R
-                double nomBankRad = Math.Atan((vHoriz * vHoriz) / Math.Max(1.0, gLocal * HacRadiusMeters));
-                double nomBankDeg = HacSide * nomBankRad * (180.0 / Math.PI);
-
-                // Radial capture & damping: if outside cylinder (rErr > 0), add more turn toward HacSide
-                double corrDeg = HacSide * (rErr * 0.032 + rDot * 0.28);
-                bankCmdDeg = ClampD(nomBankDeg + corrDeg, -45.0, 45.0);
-
-                // Follow continuous TAEM glide profile into FAF
-                double hProf = (HacRadiusMeters * arcRad + fafDist) * Math.Tan(gsRad * 1.05);
-                double hErr = hAgl - hProf;
-                gammaCmdRad = -(gsRad * 1.05) - ClampD(hErr / 4200.0, -0.09, 0.12);
-            }
-            else // Phase == TaemPhase.FinalApproach (ILS Localizer + Glideslope!)
-            {
-                // Taper target approach airspeed smoothly as we close to runway threshold
-                double dFrac = ClampD(distBeforeAim / Math.Max(2000.0, fafDist), 0.0, 1.0);
-                TargetEasMs = 88.0 + dFrac * 36.0; // 124 m/s at FAF -> 88 m/s near threshold
-
-                // Localizer steering: smooth intercept angle -> gentle coordinated bank (tightens near threshold)
-                double lCap = ClampD(distBeforeAim * 0.30, 850.0, 2200.0);
-                double interceptRad = -Math.Atan(yRight / lCap);
-                interceptRad = ClampD(interceptRad, -0.45, 0.45); // max ~26 deg intercept cut
-                double hdgErrRad = WrapPi(interceptRad - trackErrRad);
-
-                double maxFinalBank = distBeforeAim < 2000.0 ? 14.0 : 25.0;
-                bankCmdDeg = ClampD(hdgErrRad * (180.0 / Math.PI) * 1.65, -maxFinalBank, maxFinalBank);
-
-                // Glideslope FPA tracking with smooth flare below 180 m AGL
-                double gsCorrRad = ClampD(GlideslopeAltErrMeters / ClampD(distBeforeAim * 0.45, 650.0, 2400.0), -0.085, 0.115);
-                gammaCmdRad = -gsRad - gsCorrRad;
-
-                if (hAgl < 180.0)
-                {
-                    // Gentle pre-flare safety floor so aircraft approaches runway smoothly near minima
-                    double flareFrac = ClampD((180.0 - hAgl) / 140.0, 0.0, 1.0);
-                    double minGamma = -gsRad * (1.0 - flareFrac * 0.65);
-                    if (gammaCmdRad < minGamma) gammaCmdRad = minGamma;
-                }
+                double gentleGamma = -Math.Atan2(Math.Max(0.0, hAgl - (minSafeConeAlt + 1200.0)), Math.Max(6000.0, distToSkyGate));
+                gammaCmdRad = ClampD(gentleGamma, -9.0 * (Math.PI / 180.0), minGlideRad);
             }
 
             // Hard aerodynamic stall / low-EAS envelope protection!
-            double minSafeEas = 68.0;
-            if (CurrentEasMs < minSafeEas + 12.0 && rho > 0.05)
+            double minSafeEas = 70.0;
+            if (CurrentEasMs < minSafeEas + 14.0 && rho > 0.05)
             {
-                double deficit = (minSafeEas + 12.0 - CurrentEasMs) / 12.0; // 0..1+
+                double deficit = (minSafeEas + 14.0 - CurrentEasMs) / 14.0;
                 double noseDownLimit = -(4.0 + deficit * 8.0) * (Math.PI / 180.0);
                 if (gammaCmdRad > noseDownLimit) gammaCmdRad = noseDownLimit;
-                bankCmdDeg *= Math.Max(0.25, 1.0 - deficit * 0.65);
+                bankCmdDeg *= Math.Max(0.20, 1.0 - deficit * 0.65);
             }
 
-            // Rate-limit commanded bank smoothly (<= 16 deg/s)
-            double maxBankStep = 16.0 * dt;
+            // Rate-limit commanded bank smoothly (18 deg/s)
+            double maxBankStep = 18.0 * dt;
             CommandedBankDeg = (float)MoveTowardsD(CommandedBankDeg, bankCmdDeg, maxBankStep);
 
-            // Convert FPA error -> closed-loop AoA with adaptive 1-g trim + turn lift compensation
+            // Convert FPA error -> closed-loop AoA with Best-L/D Maximum-Range Glide Cap when low on energy!
+            double bestLdAoA = (trj.HasPolar && trj.BestLdAoADeg > 2.5 && trj.BestLdAoADeg < 16.0)
+                ? trj.BestLdAoADeg
+                : 8.5;
+
             double gammaErr = ClampD(gammaCmdRad - gammaCurRad, -0.25, 0.25);
-            if (Math.Abs(CommandedBankDeg) < 28.0 && CurrentEasMs > minSafeEas)
+            if (Math.Abs(CommandedBankDeg) < 46.0 && CurrentEasMs > minSafeEas)
             {
-                _gammaErrInt = ClampD(_gammaErrInt + gammaErr * dt * 1.4, -4.5, 6.5);
-                _aoaTrimDeg = ClampD(5.0 + _gammaErrInt, 0.5, 12.5);
+                double bankFactor = Math.Max(0.60, Math.Cos(CommandedBankDeg * (Math.PI / 180.0)));
+                double maxTrimCap = lowEnergyStretch ? Math.Min(11.5, bestLdAoA + 1.5) : 14.5;
+                _gammaErrInt = ClampD(_gammaErrInt + gammaErr * dt * 1.35 * bankFactor, -4.5, maxTrimCap - 5.5);
+                _aoaTrimDeg = ClampD(5.5 + _gammaErrInt, 0.5, maxTrimCap);
             }
 
             double bankRad = CommandedBankDeg * (Math.PI / 180.0);
-            double turnBoost = _aoaTrimDeg * (1.0 / Math.Max(0.62, Math.Cos(bankRad)) - 1.0);
-            double maxSafeAoA = v.mach > 0.85 ? 20.0 : 14.0;
+            double turnBoost = _aoaTrimDeg * (1.0 / Math.Max(0.58, Math.Cos(bankRad)) - 1.0);
+            double maxSafeAoA = lowEnergyStretch
+                ? Math.Min(12.5, bestLdAoA + 2.2 + Math.Min(2.0, turnBoost))
+                : (v.mach > 0.85 ? 22.0 : 18.0);
             double minSafeAoA = -4.0;
             double aoaCmdDeg = ClampD(_aoaTrimDeg + turnBoost + gammaErr * (180.0 / Math.PI) * 0.85, minSafeAoA, maxSafeAoA);
             CommandedAoADeg = (float)aoaCmdDeg;
@@ -531,54 +475,15 @@ namespace VectorHUD.Core
             noseDir = new Vector3((float)nVec.x, (float)nVec.y, (float)nVec.z);
             dorsalDir = new Vector3((float)dVec.x, (float)dVec.y, (float)dVec.z);
 
-            // Proportional Auto-Speedbrake modulation (zero-GC cached ModuleAeroSurface)
+            // Proportional Auto-Speedbrake modulation (only when significantly above safe Sky Gate altitude!)
             UpdateAutoSpeedbrake(v, cfg, dt, hAgl);
-
-            // Evaluate Pilot Handoff readiness & trigger
-            EvaluatePilotHandoff(cfg, hAgl, distBeforeAim);
 
             return true;
         }
 
-        private void EvaluatePilotHandoff(VectorHudSettings cfg, double hAgl, double distBeforeAim)
-        {
-            HandoffReady = false;
-            HandoffTriggered = false;
-            HandoffReason = string.Empty;
-
-            if (Phase != TaemPhase.FinalApproach) return;
-
-            bool nearFinalGate = distBeforeAim < 7500.0 && Math.Abs(LocalizerOffsetMeters) < 450.0;
-            HandoffReady = nearFinalGate;
-
-            if (cfg.ReentryHandoffMode == 1) // AUTO disengage once stabilized on Final!
-            {
-                if (distBeforeAim <= 3500.0 &&
-                    Math.Abs(LocalizerOffsetMeters) < 110.0 &&
-                    Math.Abs(TrackErrDeg) < 7.0 &&
-                    hAgl <= 700.0)
-                {
-                    TriggerHandoff("FINAL ALIGNED — PILOT HANDOFF");
-                }
-                return;
-            }
-
-            // Default Mode 0: Stick-Override (immediate handoff when pilot moves flight controls on Final)
-            // + Decision Height safety gate (150 m AGL or < 850 m before threshold)
-            if (nearFinalGate && IsHumanStickOverrideActive())
-            {
-                TriggerHandoff("PILOT OVERRIDE — MANUAL CONTROL");
-                return;
-            }
-
-            if (hAgl <= 150.0 || distBeforeAim <= 850.0)
-            {
-                TriggerHandoff("FINAL MINIMA — PILOT HANDOFF");
-            }
-        }
-
         private void TriggerHandoff(string reason)
         {
+            HandoffReady = false;
             HandoffTriggered = true;
             HandoffReason = reason;
             Phase = TaemPhase.HandedOff;
@@ -626,23 +531,12 @@ namespace VectorHUD.Core
             }
 
             double desiredFrac = 0.0;
-            // Safety: immediately retract speedbrakes if airspeed is getting low or well below glideslope!
-            if (CurrentEasMs < 78.0 || (Phase == TaemPhase.FinalApproach && GlideslopeAltErrMeters < -35.0))
+            // Sky Gate Acquisition (TO LINE): NEVER bleed altitude with airbrakes unless well ABOVE safe Sky Gate altitude!
+            if (CurrentEasMs >= 80.0 && EnergyErrMeters >= 80.0 && Phase == TaemPhase.Acquisition && hAgl > SkyGateAltMeters + 1200.0)
             {
-                desiredFrac = 0.0;
-            }
-            else if (Phase == TaemPhase.FinalApproach)
-            {
-                double altExcess = Math.Max(0.0, GlideslopeAltErrMeters - 12.0) / 140.0;
-                double spdExcess = Math.Max(0.0, CurrentEasMs - (TargetEasMs + 6.0)) / 42.0;
-                desiredFrac = ClampD(altExcess + spdExcess, 0.0, 1.0);
-            }
-            else
-            {
-                // TAEM ACQ / HAC: proportional energy-surplus bleed
-                double eExcess = Math.Max(0.0, EnergyErrMeters - 120.0) / 2200.0;
-                double spdExcess = Math.Max(0.0, CurrentEasMs - (TargetEasMs + 25.0)) / 80.0;
-                desiredFrac = ClampD(Math.Max(eExcess, spdExcess * 0.75), 0.0, 1.0);
+                double gateAltEx = (hAgl - (SkyGateAltMeters + 1200.0)) / 3500.0;
+                double spdEx = Math.Max(0.0, CurrentEasMs - (TargetEasMs + 35.0)) / 90.0;
+                desiredFrac = ClampD(Math.Max(gateAltEx, spdEx * 0.60), 0.0, 0.85);
             }
 
             SpeedbrakeFraction = (float)MoveTowardsD(SpeedbrakeFraction, desiredFrac, 0.65 * dt);
@@ -713,8 +607,8 @@ namespace VectorHUD.Core
             Vessel v, CelestialBody body,
             double thrLat, double thrLon, double thrAlt, double rwyHdgDeg, double gsDeg)
         {
-            double fafDist = ClampD(body.Radius * 0.00145, 4200.0, 9500.0);
-            double nomHacR = ClampD(body.Radius * 0.00055, 1550.0, 3600.0);
+            double fafDist = ClampD(body.Radius * 0.0010, 4800.0, 6800.0);
+            double nomHacR = ClampD(body.Radius * 0.00044, 1850.0, 2850.0);
             FafDistMeters = fafDist;
             HacRadiusMeters = nomHacR;
 
@@ -732,17 +626,32 @@ namespace VectorHUD.Core
             Vector3d rwyRight = Vector3d.Cross(aimUp, rwyFwd).normalized;
 
             Vector3d vPos = v.GetWorldPos3D() - body.position;
+            Vector3d airVel = v.obt_velocity - body.getRFrmVel(body.position + vPos);
             Vector3d rel = vPos - aimPos;
             double xAlong = Vector3d.Dot(rel, rwyFwd);
             double yRight = Vector3d.Dot(rel, rwyRight);
+            double hAgl = (vPos.magnitude - body.Radius) - thrAlt;
+            double distBeforeAim = -xAlong;
+            double gsRad = gsDeg * (Math.PI / 180.0);
 
-            double remR = EstimateHacTotalPath(xAlong, yRight, fafDist, nomHacR, +1);
-            double remL = EstimateHacTotalPath(xAlong, yRight, fafDist, nomHacR, -1);
-            HacSide = remR <= remL ? 1 : -1;
+            // Live manual ILS & energy telemetry (keeps LOC / GS / TRK / EAS HUD gauges live during manual Cone & Final!)
+            DistToThresholdMeters = Math.Sqrt(Math.Max(0.0, (distBeforeAim - ActiveRunway.TouchdownOffsetMeters) * (distBeforeAim - ActiveRunway.TouchdownOffsetMeters) + yRight * yRight));
+            LocalizerOffsetMeters = yRight;
+            GlideslopeAltErrMeters = hAgl - Math.Max(0.0, distBeforeAim) * Math.Tan(gsRad);
+            double vFwd = Vector3d.Dot(airVel, rwyFwd);
+            double vRight = Vector3d.Dot(airVel, rwyRight);
+            TrackErrDeg = Math.Atan2(vRight, vFwd) * (180.0 / Math.PI);
+            CurrentEasMs = airVel.magnitude * Math.Sqrt(Math.Max(0.0, v.atmDensity) / 1.225);
+            double gLocal = body.gravParameter / Math.Max(1.0, vPos.sqrMagnitude);
+            double eRef = Math.Max(0.0, distBeforeAim) * Math.Tan(gsRad) + (98.0 * 98.0) / (2.0 * Math.Max(0.5, gLocal));
+            EnergyErrMeters = (Math.Max(0.0, hAgl) + airVel.sqrMagnitude / (2.0 * Math.Max(0.5, gLocal))) - eRef;
+
+            if (!_runwayLocked && Phase == TaemPhase.Inactive)
+                HacSide = ChooseSkyGateConeSide(TrackErrDeg, yRight);
 
             ComputeHacKinematics(xAlong, yRight, fafDist, nomHacR, HacSide,
                 out double hacCx, out double hacCy, out _, out double wp1X, out double wp1Y, out _, out _);
-            UpdateOverlayCoords(body, aimLat, aimLon, thrAlt, rwyHdgDeg, fafDist, hacCx, hacCy, wp1X, wp1Y, gsDeg * (Math.PI / 180.0));
+            UpdateOverlayCoords(body, aimLat, aimLon, thrAlt, rwyHdgDeg, fafDist, hacCx, hacCy, wp1X, wp1Y, gsRad);
         }
 
         private void UpdateOverlayCoords(
@@ -792,10 +701,13 @@ namespace VectorHUD.Core
             return Vector3d.Dot(approachVec, dirA) < 0.0;
         }
 
-        private static double EstimateHacTotalPath(double x, double y, double fafDist, double r, int side)
+        private static int ChooseSkyGateConeSide(double trackErrDeg, double yRight)
         {
-            ComputeHacKinematics(x, y, fafDist, r, side, out _, out _, out _, out _, out _, out double distWp1, out double arcRad);
-            return distWp1 + r * arcRad + fafDist;
+            // Crossing the Imaginary Line obliquely -> continue smoothly into the Cone on the crossing side (zero S-kink!).
+            // Arriving dead-straight -> curve cleanly onto the slight offset side (default Right +1).
+            if (Math.Abs(trackErrDeg) >= 18.0)
+                return trackErrDeg >= 0.0 ? 1 : -1;
+            return yRight >= 0.0 ? 1 : -1;
         }
 
         /// <summary>

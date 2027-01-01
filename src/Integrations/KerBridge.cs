@@ -63,10 +63,10 @@ namespace VectorHUD.Integrations
             // VSL
             new TelemetryFieldDef { Id = "aoa",     Category = "vsl", ShortLabel = "AoA",    DisplayName = "Angle of Attack",   RequiresKer = false },
             new TelemetryFieldDef { Id = "slip",    Category = "vsl", ShortLabel = "SLIP",   DisplayName = "Sideslip Angle",    RequiresKer = false },
-            new TelemetryFieldDef { Id = "farld",   Category = "vsl", ShortLabel = "L/D",    DisplayName = "FAR Lift/Drag",     RequiresKer = false },
-            new TelemetryFieldDef { Id = "farcl",   Category = "vsl", ShortLabel = "CL",     DisplayName = "FAR Lift Coeff",    RequiresKer = false },
-            new TelemetryFieldDef { Id = "farcd",   Category = "vsl", ShortLabel = "CD",     DisplayName = "FAR Drag Coeff",    RequiresKer = false },
-            new TelemetryFieldDef { Id = "stall",   Category = "vsl", ShortLabel = "STALL",  DisplayName = "FAR Stall %",       RequiresKer = false },
+            new TelemetryFieldDef { Id = "farld",   Category = "vsl", ShortLabel = "L/D",    DisplayName = "Lift / Drag (L/D)", RequiresKer = false },
+            new TelemetryFieldDef { Id = "farcl",   Category = "vsl", ShortLabel = "CL",     DisplayName = "Lift Coeff (FAR)",  RequiresKer = false },
+            new TelemetryFieldDef { Id = "farcd",   Category = "vsl", ShortLabel = "CD",     DisplayName = "Drag Coeff (FAR)",  RequiresKer = false },
+            new TelemetryFieldDef { Id = "stall",   Category = "vsl", ShortLabel = "STALL",  DisplayName = "Stall % (FAR)",     RequiresKer = false },
             new TelemetryFieldDef { Id = "bcoef",   Category = "vsl", ShortLabel = "B-COEF", DisplayName = "Ballistic Coeff",   RequiresKer = false },
             new TelemetryFieldDef { Id = "tvel",    Category = "vsl", ShortLabel = "V-TRM",  DisplayName = "Terminal Velocity", RequiresKer = false },
             new TelemetryFieldDef { Id = "mass",    Category = "vsl", ShortLabel = "MASS",   DisplayName = "Vessel Mass",       RequiresKer = false },
@@ -109,6 +109,144 @@ namespace VectorHUD.Integrations
         private TrajectoriesBridge _trjBridge;
         private MoarConicsBridge _mcBridge;
         private VesselDeltaVProvider _dvProvider;
+
+        // Cached zero-GC Stock Aero live telemetry (updated <= 14 Hz on demand!)
+        private Guid _stockVesselId;
+        private int _stockPartCount = -1;
+        private readonly List<ModuleLiftingSurface> _stockLiftMods = new List<ModuleLiftingSurface>(32);
+        private float _stockAeroPollTime = -10f;
+        public bool StockHasLiveAero { get; private set; }
+        public double StockAoADeg { get; private set; }
+        public double StockSlipDeg { get; private set; }
+        public double StockEasMs { get; private set; }
+        public double StockIasMs { get; private set; }
+        public double StockLiveLD { get; private set; }
+        public double StockLiveBCoef { get; private set; }
+        public double StockLiveTermVel { get; private set; }
+
+        public void PollStockAero(Vessel v)
+        {
+            if (v == null || v.Parts == null || v.mainBody == null)
+            {
+                StockHasLiveAero = false;
+                return;
+            }
+            float now = Time.unscaledTime;
+            if (v.id == _stockVesselId && v.Parts.Count == _stockPartCount && now - _stockAeroPollTime < 0.07f)
+                return;
+
+            _stockAeroPollTime = now;
+            if (v.id != _stockVesselId || v.Parts.Count != _stockPartCount)
+            {
+                _stockVesselId = v.id;
+                _stockPartCount = v.Parts.Count;
+                _stockLiftMods.Clear();
+                for (int i = 0; i < v.Parts.Count; i++)
+                {
+                    Part p = v.Parts[i];
+                    if (p == null || p.Modules == null) continue;
+                    for (int j = 0; j < p.Modules.Count; j++)
+                    {
+                        if (p.Modules[j] is ModuleLiftingSurface mls)
+                            _stockLiftMods.Add(mls);
+                    }
+                }
+            }
+
+            double qKpa = v.dynamicPressurekPa;
+            double spd = v.srfSpeed;
+            if (qKpa <= 0.002 || spd < 1.0)
+            {
+                StockHasLiveAero = false;
+                StockEasMs = 0.0;
+                StockIasMs = 0.0;
+                StockLiveLD = 0.0;
+                StockLiveBCoef = 0.0;
+                StockLiveTermVel = 0.0;
+                ComputeStockSignedAoASlip(v, out double a0, out double s0);
+                StockAoADeg = a0;
+                StockSlipDeg = s0;
+                return;
+            }
+
+            ComputeStockSignedAoASlip(v, out double aoaDeg, out double slipDeg);
+            StockAoADeg = aoaDeg;
+            StockSlipDeg = slipDeg;
+
+            // Exact Stock Equivalent Airspeed (EAS) & compressible Rayleigh Pitot Indicated Airspeed (IAS)
+            StockEasMs = Math.Sqrt(Math.Max(0.0, 2000.0 * qKpa / 1.225));
+            double pStat = v.staticPressurekPa;
+            double m = v.mach;
+            if (pStat > 0.01 && m > 0.25)
+            {
+                double m2 = m * m;
+                double qc;
+                if (m <= 1.0)
+                    qc = pStat * (Math.Pow(1.0 + 0.2 * m2, 3.5) - 1.0);
+                else
+                    qc = pStat * (Math.Pow(1.2 * m2, 3.5) * Math.Pow(6.0 / Math.Max(0.1, 7.0 * m2 - 1.0), 2.5) - 1.0);
+                double term = Math.Pow(Math.Max(0.0, qc) / 101.325 + 1.0, 2.0 / 7.0) - 1.0;
+                StockIasMs = 340.294 * Math.Sqrt(Math.Max(0.0, 5.0 * term));
+            }
+            else
+            {
+                StockIasMs = StockEasMs;
+            }
+
+            // Sum exact real-time Stock KSP drag + bodyLift + ModuleLiftingSurface forces (0 B GC!)
+            Vector3 velDir = ((Vector3)v.srf_velocity).normalized;
+            double sumDragKN = 0.0;
+            Vector3 sumLiftW = Vector3.zero;
+
+            int pCount = v.Parts.Count;
+            for (int i = 0; i < pCount; i++)
+            {
+                Part p = v.Parts[i];
+                if (p == null || p.ShieldedFromAirstream) continue;
+                if (p.dragScalar > 0f) sumDragKN += p.dragScalar;
+                if (!p.hasLiftModule && p.bodyLiftScalar != 0f && p.partTransform != null)
+                {
+                    sumLiftW += p.partTransform.TransformDirection(p.bodyLiftLocalVector);
+                }
+            }
+
+            int mCount = _stockLiftMods.Count;
+            for (int i = 0; i < mCount; i++)
+            {
+                ModuleLiftingSurface mls = _stockLiftMods[i];
+                if (mls == null || mls.part == null || mls.part.ShieldedFromAirstream) continue;
+                Vector3 net = mls.liftForce + mls.dragForce;
+                float along = Vector3.Dot(net, velDir);
+                if (along < 0f) sumDragKN += -along;
+                sumLiftW += net - velDir * along;
+            }
+
+            double liftKN = sumLiftW.magnitude;
+            StockLiveLD = sumDragKN > 1e-4 ? Math.Min(25.0, liftKN / sumDragKN) : 0.0;
+            StockLiveBCoef = sumDragKN > 1e-4 ? ((v.totalMass * 1000.0) * qKpa / sumDragKN) : 0.0;
+            double gLoc = v.graviticAcceleration.magnitude;
+            if (gLoc < 0.05) gLoc = v.mainBody.GeeASL * 9.80665;
+            double weightKN = v.totalMass * gLoc;
+            StockLiveTermVel = sumDragKN > 1e-4 ? (spd * Math.Sqrt(Math.Max(0.0, weightKN / sumDragKN))) : 0.0;
+            StockHasLiveAero = true;
+        }
+
+        public static void ComputeStockSignedAoASlip(Vessel v, out double aoaDeg, out double slipDeg)
+        {
+            aoaDeg = 0.0;
+            slipDeg = 0.0;
+            if (v == null || v.ReferenceTransform == null || v.srfSpeed < 1.0) return;
+            Vector3 velDir = ((Vector3)v.srf_velocity).normalized;
+            Transform rt = v.ReferenceTransform;
+            Vector3 nose = rt.up.normalized;
+            Vector3 dorsal = (-rt.forward).normalized;
+            Vector3 right = rt.right.normalized;
+            double cosA = Math.Max(-1.0, Math.Min(1.0, Vector3.Dot(velDir, nose)));
+            double sinA = -Vector3.Dot(velDir, dorsal);
+            aoaDeg = Math.Atan2(sinA, cosA) * (180.0 / Math.PI);
+            double sinB = Math.Max(-1.0, Math.Min(1.0, Vector3.Dot(velDir, right)));
+            slipDeg = Math.Asin(sinB) * (180.0 / Math.PI);
+        }
 
         static KerBridge()
         {
@@ -314,12 +452,28 @@ namespace VectorHUD.Integrations
                     else fmt.Append("--");
                     break;
                 case "ias":
-                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData) { fmt.Append("--"); break; }
-                    fmt.AppendFixed(_farBridge.IAS, 1, true); fmt.Append(" m/s");
+                    if (_farBridge != null && _farBridge.IsInstalled && _farBridge.HasValidData)
+                    {
+                        fmt.AppendFixed(_farBridge.IAS, 1, true); fmt.Append(" m/s");
+                    }
+                    else if (v != null && v.dynamicPressurekPa > 0.002)
+                    {
+                        PollStockAero(v);
+                        fmt.AppendFixed(StockIasMs, 1, true); fmt.Append(" m/s");
+                    }
+                    else fmt.Append("--");
                     break;
                 case "eas":
-                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData) { fmt.Append("--"); break; }
-                    fmt.AppendFixed(_farBridge.EAS, 1, true); fmt.Append(" m/s");
+                    if (_farBridge != null && _farBridge.IsInstalled && _farBridge.HasValidData)
+                    {
+                        fmt.AppendFixed(_farBridge.EAS, 1, true); fmt.Append(" m/s");
+                    }
+                    else if (v != null && v.dynamicPressurekPa > 0.002)
+                    {
+                        PollStockAero(v);
+                        fmt.AppendFixed(StockEasMs, 1, true); fmt.Append(" m/s");
+                    }
+                    else fmt.Append("--");
                     break;
                 case "atmeff":
                     if (!TryReadKerDouble(_pAtmEff, out double eff)) { fmt.Append("--"); break; }
@@ -383,8 +537,9 @@ namespace VectorHUD.Integrations
                     }
                     else if (v != null && v.srfSpeed > 1.0)
                     {
-                        double stockAoa = Vector3d.Angle(v.ReferenceTransform.up, v.srf_velocity.normalized);
-                        fmt.AppendFixed(stockAoa, 1); fmt.Append('°');
+                        ComputeStockSignedAoASlip(v, out double stockAoa, out _);
+                        fmt.AppendFixed(stockAoa, 1, false, true); fmt.Append('°');
+                        col = Math.Abs(stockAoa) > 20.0 ? VectorResources.Amber : VectorResources.Ok;
                     }
                     else fmt.Append("--");
                     break;
@@ -399,11 +554,31 @@ namespace VectorHUD.Integrations
                     {
                         fmt.AppendFixed(sl, 1, false, true); fmt.Append('°');
                     }
+                    else if (v != null && v.srfSpeed > 1.0)
+                    {
+                        ComputeStockSignedAoASlip(v, out _, out double stockSlip);
+                        fmt.AppendFixed(stockSlip, 1, false, true); fmt.Append('°');
+                        if (Math.Abs(stockSlip) > 10.0) col = VectorResources.Amber;
+                    }
                     else fmt.Append("--");
                     break;
                 case "farld":
-                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.DynPresKPa <= 0.005) { fmt.Append("--"); break; }
-                    fmt.AppendFixed(_farBridge.LiftToDrag, 2);
+                    if (_farBridge != null && _farBridge.IsInstalled && _farBridge.HasValidData && _farBridge.DynPresKPa > 0.005)
+                    {
+                        fmt.AppendFixed(_farBridge.LiftToDrag, 2);
+                    }
+                    else if (v != null && v.dynamicPressurekPa > 0.005)
+                    {
+                        PollStockAero(v);
+                        if (StockHasLiveAero) fmt.AppendFixed(StockLiveLD, 2);
+                        else fmt.Append("--");
+                    }
+                    else if (_trjBridge != null && _trjBridge.HasPolar)
+                    {
+                        fmt.AppendFixed(_trjBridge.HypersonicLD, 2);
+                        col = VectorResources.FgMuted;
+                    }
+                    else fmt.Append("--");
                     break;
                 case "farcl":
                     if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.DynPresKPa <= 0.005) { fmt.Append("--"); break; }
@@ -422,12 +597,38 @@ namespace VectorHUD.Integrations
                     else col = VectorResources.Ok;
                     break;
                 case "bcoef":
-                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.BallisticCoeff <= 0.01) { fmt.Append("--"); break; }
-                    fmt.AppendFixed(_farBridge.BallisticCoeff, 0, true);
+                    if (_farBridge != null && _farBridge.IsInstalled && _farBridge.HasValidData && _farBridge.BallisticCoeff > 0.01)
+                    {
+                        fmt.AppendFixed(_farBridge.BallisticCoeff, 0, true);
+                    }
+                    else if (v != null && v.dynamicPressurekPa > 0.005)
+                    {
+                        PollStockAero(v);
+                        if (StockHasLiveAero && StockLiveBCoef > 0.5) fmt.AppendFixed(StockLiveBCoef, 0, true);
+                        else fmt.Append("--");
+                    }
+                    else if (_trjBridge != null && _trjBridge.HasPolar && _trjBridge.BallisticCoeff > 0.5)
+                    {
+                        fmt.AppendFixed(_trjBridge.BallisticCoeff, 0, true);
+                        col = VectorResources.FgMuted;
+                    }
+                    else fmt.Append("--");
                     break;
                 case "tvel":
-                    if (_farBridge == null || !_farBridge.IsInstalled || !_farBridge.HasValidData || _farBridge.TermVel <= 0.01) { fmt.Append("--"); break; }
-                    fmt.AppendFixed(_farBridge.TermVel, 1, true); fmt.Append(" m/s");
+                    if (_farBridge != null && _farBridge.IsInstalled && _farBridge.HasValidData && _farBridge.TermVel > 0.01)
+                    {
+                        fmt.AppendFixed(_farBridge.TermVel, 1, true); fmt.Append(" m/s");
+                    }
+                    else if (v != null && v.dynamicPressurekPa > 0.005)
+                    {
+                        PollStockAero(v);
+                        if (StockHasLiveAero && StockLiveTermVel > 0.5)
+                        {
+                            fmt.AppendFixed(StockLiveTermVel, 1, true); fmt.Append(" m/s");
+                        }
+                        else fmt.Append("--");
+                    }
+                    else fmt.Append("--");
                     break;
                 case "mass":
                     if (v == null) { fmt.Append("--"); break; }

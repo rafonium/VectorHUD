@@ -1392,6 +1392,12 @@ namespace VectorHUD.Widgets
                 _fmt.Append("AoA "); _fmt.AppendFixed(_far.AoA, 1, false, true); _fmt.Append("° · L/D "); _fmt.AppendFixed(_far.LiftToDrag, 1);
                 _reentryErrLbl.color = _far.Status >= FarFlightStatus.MinorStall ? VectorResources.Danger : VectorResources.Fg2;
             }
+            else if (inAtmo && vessel.dynamicPressurekPa > 0.02 && vessel.srfSpeed > 10.0)
+            {
+                _ker.PollStockAero(vessel);
+                _fmt.Append("AoA "); _fmt.AppendFixed(_ker.StockAoADeg, 1, false, true); _fmt.Append("° · L/D "); _fmt.AppendFixed(_ker.StockLiveLD, 2);
+                _reentryErrLbl.color = VectorResources.Fg2;
+            }
             else
             {
                 _fmt.Append(_trj.IsAtmoImpact ? "ATMO ENTRY" : "SURFACE IMP");

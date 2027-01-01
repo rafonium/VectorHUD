@@ -54,8 +54,11 @@ namespace VectorHUD.Core
         public Vector3 BankedNoseDir { get; private set; }
         public Vector3 BankedDorsalDir { get; private set; }
 
-        /// <summary>Optional future Auto-Fly HAC extension hook.</summary>
+        /// <summary>Optional Spaceplane Sky Gate terminal guidance hook.</summary>
         public ITaemTerminalGuidance TerminalExtension { get; set; }
+
+        /// <summary>Optional Starship Skydiver Glide + Flip + Powered Landing guidance hook.</summary>
+        public ITaemTerminalGuidance StarshipTerminalExtension { get; set; }
 
         private double _lastUpdateUT = -1.0;
         private double _lastReversalUT = -1e9;
@@ -63,6 +66,7 @@ namespace VectorHUD.Core
         private int _refTrackBodyIdx = -1;
         private Vector3d _refTrackBodyLocal;
         private bool _initializedFromVessel;
+        private bool _taemLatched;
 
         private const double MinDynamicPressureKpa = 0.12;
         private const double ReversalCooldownSec = 14.0;
@@ -74,6 +78,7 @@ namespace VectorHUD.Core
             _hasRefTrack = false;
             _refTrackBodyIdx = -1;
             _initializedFromVessel = false;
+            _taemLatched = false;
             HasValidCue = false;
             IsPathConstrained = false;
             TaemHandoffReady = false;
@@ -89,7 +94,7 @@ namespace VectorHUD.Core
                 Phase = ReentryBankPhase.Reversing;
         }
 
-        public static double ResolveEffectiveTaemDistMeters(CelestialBody body, VectorHudSettings cfg)
+        public static double ResolveEffectiveTaemDistMeters(CelestialBody body, VectorHudSettings cfg, TrajectoriesBridge trj = null)
         {
             if (cfg == null) return 0.0;
             if (cfg.ReentryVehicleClass == 2) return 0.0; // Capsule targets LZ directly
@@ -97,8 +102,16 @@ namespace VectorHUD.Core
             double r = body != null ? body.Radius : 600000.0;
             if (cfg.ReentryVehicleClass == 1) // Starship belly-flop overhead gate
                 return Math.Max(1200.0, Math.Min(8000.0, r * 0.0007));
-            // Spaceplane TAEM energy gate (~38 km RSS Earth, ~3.6 km Stock Kerbin)
-            return Math.Max(3200.0, Math.Min(48000.0, r * 0.0060));
+            // Spaceplane Imaginary-Line Sky Gate sits directly at FAF (~6.4 km RSS Earth, ~4.8 km Stock Kerbin)
+            // evaluated at 10 km AGL (RSS) / 5 km AGL (Kerbin) so arrival over KSC has guaranteed altitude margin!
+            return Math.Max(4800.0, Math.Min(6800.0, r * 0.0010));
+        }
+
+        public static double ResolveSkyGateAltMeters(CelestialBody body, VectorHudSettings cfg)
+        {
+            if (body == null || !body.atmosphere || cfg == null || cfg.ReentryVehicleClass != 0)
+                return 0.0;
+            return Math.Max(4200.0, Math.Min(10000.0, body.atmosphereDepth * 0.0715));
         }
 
         /// <summary>
@@ -334,12 +347,22 @@ namespace VectorHUD.Core
             }
             TargetBankMagDeg = targetMag;
 
-            // Check Dynamic Pressure Gate (WaitQ) and TAEM Optimal Distance / Cutoff Mach Handoff
+            // Check Dynamic Pressure Gate (WaitQ) and TAEM Sky Gate / Cutoff Mach Handoff (with hysteresis latch!)
             bool inAtmo = body.atmosphere && v.altitude < body.atmosphereDepth;
             bool hasAeroGrip = inAtmo && v.dynamicPressurekPa >= MinDynamicPressureKpa;
-            double taemDistM = ResolveEffectiveTaemDistMeters(body, cfg);
-            bool insideTaemZone = trj.HasTarget && surfDistToTargetM <= Math.Max(4000.0, taemDistM * 1.15);
-            bool terminal = hasAeroGrip && (machF <= cutMach || (insideTaemZone && machF < cutMach * 1.35f));
+            double taemDistM = ResolveEffectiveTaemDistMeters(body, cfg, trj);
+            double skyGateAltM = ResolveSkyGateAltMeters(body, cfg);
+            double taemAcquireDistM = cfg.ReentryVehicleClass == 0
+                ? Math.Max(10000.0, Math.Min(32000.0, body.Radius * 0.0050))
+                : Math.Max(4000.0, taemDistM * 1.15);
+            bool insideTaemZone = trj.HasTarget && surfDistToTargetM <= taemAcquireDistM;
+            bool nearSkyGateAlt = skyGateAltM > 100.0 && v.altitude <= skyGateAltM * 1.35 && machF < Math.Max(3.0f, cutMach * 1.5f);
+            bool terminalTrigger = hasAeroGrip && (machF <= cutMach || (insideTaemZone && machF < cutMach * 1.55f) || nearSkyGateAlt);
+            if (terminalTrigger)
+                _taemLatched = true;
+            else if (!hasAeroGrip || (machF > cutMach + 1.4f && !insideTaemZone && !nearSkyGateAlt))
+                _taemLatched = false;
+            bool terminal = hasAeroGrip && _taemLatched;
 
             float rollRate = Mathf.Clamp(cfg.ReentryRollRateDegSec, 2f, 30f);
             float desiredSignedBank;
@@ -357,15 +380,24 @@ namespace VectorHUD.Core
                 Phase = ReentryBankPhase.Terminal;
                 TaemHandoffReady = true;
 
-                // Optional Auto-Fly TAEM -> HAC -> Final Approach extension hook
-                if (TerminalExtension != null && TerminalExtension.TryComputeTerminalAttitude(v, trj, cfg, out noseDir, out dorsalDir))
+                // Route terminal phase to active vehicle-class controller (Spaceplane Sky Gate vs Starship Flip+Landing!)
+                ITaemTerminalGuidance activeExt = cfg.ReentryVehicleClass == 1
+                    ? StarshipTerminalExtension
+                    : TerminalExtension;
+                if (activeExt != null && activeExt.TryComputeTerminalAttitude(v, trj, cfg, out noseDir, out dorsalDir))
                 {
                     IsTerminalExtensionActive = true;
-                    if (TerminalExtension is TaemHacController taem)
+                    if (activeExt is TaemHacController taem)
                     {
                         CommandedBankDeg = taem.CommandedBankDeg;
                         CommandedAoADeg = taem.CommandedAoADeg;
                         TaemHandoffReady = taem.HandoffReady;
+                    }
+                    else if (activeExt is StarshipLandingController star)
+                    {
+                        CommandedBankDeg = 0f;
+                        CommandedAoADeg = (float)star.TiltFromUpDeg;
+                        TaemHandoffReady = false;
                     }
                     BankedNoseDir = noseDir;
                     BankedDorsalDir = dorsalDir;

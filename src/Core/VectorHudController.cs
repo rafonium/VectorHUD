@@ -54,6 +54,7 @@ namespace VectorHUD.Core
         private VesselDeltaVProvider _dv;
         private KerBridge _ker;
         private AppLauncherBridge _apps;
+        private PlaneModeController _planeMode;
 
         private GameObject _canvasGo;
         private Canvas _rootCanvas;
@@ -184,9 +185,10 @@ namespace VectorHUD.Core
 
             if (!IsTrackingStationScene)
             {
+                _planeMode = new PlaneModeController();
                 _launchPopup = new LaunchGuidancePopup(root, _asc, _fmrs);
                 _reentryPopup = new ReentryPopup(root, _trj, _far, _cfg, _dv, _mc, _mnvBridge);
-                _nav = new NavControlWidget(root, _mj, _asc, _launchPopup, _trj, _reentryPopup, _cfg);
+                _nav = new NavControlWidget(root, _mj, _asc, _launchPopup, _trj, _reentryPopup, _cfg, _planeMode);
                 _reentryPopup.BindTrjGuidance(
                     () => _nav.IsTrjGuidActive,
                     () => _nav.CanUseTrjGuid,
@@ -197,7 +199,10 @@ namespace VectorHUD.Core
                     tab => _plannerPopup?.Open(tab),
                     () => _nav.IsTrjGuidArmed,
                     () => _nav.ArmAutoTrjGuidance(),
-                    () => _nav.TaemController);
+                    () => _nav.TaemController,
+                    () => _planeMode,
+                    () => _nav.StarshipController,
+                    () => _nav.RcsSupervisor);
                 _nav.SyncBankConfigToSolver();
                 _nav.OnTrjGuidChanged += () => _reentryPopup.RefreshGuidFooterButton();
                 _alt.BindReentryActions(
@@ -297,6 +302,9 @@ namespace VectorHUD.Core
             RegisterActionGroupCmd("sys.gear", "Vessel: Toggle Landing Gear", KSPActionGroup.Gear);
             RegisterActionGroupCmd("sys.lights", "Vessel: Toggle Lights", KSPActionGroup.Light);
             RegisterActionGroupCmd("sys.brakes", "Vessel: Toggle Brakes", KSPActionGroup.Brakes);
+            _palette.RegisterBuiltIn("sys.planemode", "Controls: Toggle Plane Mode (A/D Roll, Q/E Yaw)", "sys",
+                () => _planeMode?.Toggle(true),
+                () => _planeMode != null && _planeMode.IsEnabled);
             RegisterActionGroupCmd("sys.abort", "Vessel: ABORT", KSPActionGroup.Abort);
             _palette.RegisterBuiltIn("sys.stage", "Vessel: Fire Next Stage", "sys", () =>
             {
@@ -430,6 +438,10 @@ namespace VectorHUD.Core
                 _trj.EnforceLegacyUiHidden(_cfg.HideTrajectoriesUi, _cfg.HideStockNavBall);
             if (_fmrs != null && _cfg.HideFmrsUi && Time.unscaledTime < _earlySuppressUntil)
                 _fmrs.SetStockUiHidden(true);
+
+            // Keep Plane Mode keybind swap synced with Staging/Docking/EVA/Pause even when HUD is hidden (F2)
+            if (!IsTrackingStationScene)
+                _planeMode?.SyncBindings(FlightGlobals.ActiveVessel);
 
             if (_f2Hidden) return;
 
@@ -669,10 +681,16 @@ namespace VectorHUD.Core
             // Immediately restore DontDestroyOnLoad UI (especially ApplicationLauncher!) BEFORE
             // Unity begins destroying scene objects or transitioning to Space Center / VAB / SPH.
             _leavingScene = true;
+            try { _planeMode?.RestoreOriginalBindings(); } catch { }
             try { _twp?.CleanupOverlays(); } catch { }
             try { SaveCurrentProfileLayout(); } catch { }
             try { _cfg?.SaveAll(); } catch { }
             try { _stock?.RestoreAll(_mj, _fmrs, _trj, _far, _mc); } catch { }
+        }
+
+        private void OnApplicationQuit()
+        {
+            try { _planeMode?.RestoreOriginalBindings(); } catch { }
         }
 
         private void OnDestroy()
@@ -689,6 +707,8 @@ namespace VectorHUD.Core
             GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
 
             // Isolate each cleanup step so a destroyed Unity object can NEVER skip RestoreAll()!
+            try { _nav?.DisengageTrjGuidance(false); } catch { }
+            try { _planeMode?.Dispose(); } catch { }
             try { _twp?.Dispose(); } catch { }
             try { _mnvBridge?.Dispose(); } catch { }
             try { SaveCurrentProfileLayout(); } catch { }
