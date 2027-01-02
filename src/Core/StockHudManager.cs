@@ -28,6 +28,8 @@ namespace VectorHUD.Core
 
         private readonly Dictionary<GameObject, ManagedRoot> _managed = new Dictionary<GameObject, ManagedRoot>();
         private readonly Dictionary<Behaviour, bool> _managedKerBehaviours = new Dictionary<Behaviour, bool>();
+        private readonly Dictionary<SpriteRenderer, bool> _managedAppBarSprites = new Dictionary<SpriteRenderer, bool>();
+        private bool _appBarSpritesHidden;
 
         // Soft-optional KER reflection handles (resolved once)
         private bool _kerResolved;
@@ -106,6 +108,7 @@ namespace VectorHUD.Core
                         : ApplicationLauncher.Instance.CurrentLayout?.GetGameObject();
                     bool hideAppBar = HighLogic.LoadedScene == GameScenes.FLIGHT && cfg.HideStockAppLauncher;
                     SetHidden(bar, hideAppBar, touchRenderersAndCameras: false);
+                    SetAppBarSpritesHidden(bar, hideAppBar);
                 }
 
                 // 7. Optional MechJeb2 Stock Sidebar Menu (keeps autopilot/SmartASS/Command Palette working!)
@@ -181,6 +184,7 @@ namespace VectorHUD.Core
             }
             catch { }
 
+            try { RestoreAppBarSprites(); } catch { }
             try { RestoreKer(); } catch { }
             try { RestoreBetterTimeWarp(); } catch { }
             try { mj?.RestoreStockMenu(); } catch { }
@@ -188,6 +192,51 @@ namespace VectorHUD.Core
             try { trj?.RestoreLegacyUi(); } catch { }
             try { far?.RestoreAirspeedDisplay(); } catch { }
             try { mc?.RestoreLegacyUi(); } catch { }
+        }
+
+        private void SetAppBarSpritesHidden(GameObject bar, bool hidden)
+        {
+            // Stock animated AppLauncher buttons (e.g. MessageSystem notification pulse spriteSheet_sms,
+            // ContractsApp, MissionsApp) use SpriteRenderer which ignores CanvasGroup.alpha = 0.
+            // Disable SpriteRenderers cleanly in Flight and restore them explicitly on scene exit/toggle.
+            if (hidden)
+            {
+                _appBarSpritesHidden = true;
+                if (bar != null)
+                {
+                    var sprites = bar.GetComponentsInChildren<SpriteRenderer>(true);
+                    for (int i = 0; i < sprites.Length; i++)
+                        SuppressAppBarSprite(sprites[i]);
+                }
+                if (MessageSystem.Instance != null && MessageSystem.Instance.appLauncherButton != null)
+                {
+                    var msgSprites = MessageSystem.Instance.appLauncherButton.GetComponentsInChildren<SpriteRenderer>(true);
+                    for (int i = 0; i < msgSprites.Length; i++)
+                        SuppressAppBarSprite(msgSprites[i]);
+                }
+            }
+            else if (_appBarSpritesHidden)
+            {
+                RestoreAppBarSprites();
+            }
+        }
+
+        private void SuppressAppBarSprite(SpriteRenderer sr)
+        {
+            if (sr == null) return;
+            if (!_managedAppBarSprites.ContainsKey(sr))
+                _managedAppBarSprites[sr] = sr.enabled;
+            if (sr.enabled) sr.enabled = false;
+        }
+
+        private void RestoreAppBarSprites()
+        {
+            foreach (var kv in _managedAppBarSprites)
+            {
+                if (kv.Key != null) kv.Key.enabled = kv.Value;
+            }
+            _managedAppBarSprites.Clear();
+            _appBarSpritesHidden = false;
         }
 
         private void ResolveBtwTypesOnce()

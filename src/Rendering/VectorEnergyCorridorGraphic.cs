@@ -196,12 +196,15 @@ namespace VectorHUD.Rendering
                 VectorAA.AddCircleFilled(vh, lv, 1.8f, 12, VectorResources.Fg, aa);
             }
 
-            // Outer 1px border
-            Color brd = _pathConstrained ? VectorResources.Danger : VectorResources.Line;
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMax - 1f, r.xMax, r.yMax, brd);
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMin + 1f, brd);
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMin + 1f, r.yMax, brd);
-            VectorRectGraphic.AddQuad(vh, r.xMax - 1f, r.yMin, r.xMax, r.yMax, brd);
+            // Hazard outline ONLY when actively path-constrained (borderless at nominal state)
+            if (_pathConstrained)
+            {
+                Color brd = VectorResources.Danger;
+                VectorRectGraphic.AddQuad(vh, r.xMin, r.yMax - 1f, r.xMax, r.yMax, brd);
+                VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMin + 1f, brd);
+                VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMin + 1f, r.yMax, brd);
+                VectorRectGraphic.AddQuad(vh, r.xMax - 1f, r.yMin, r.xMax, r.yMax, brd);
+            }
         }
 
         private Vector2 MapPt(float vel, float alt, float x0, float y0, float pw, float ph)

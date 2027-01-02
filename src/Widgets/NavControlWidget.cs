@@ -25,18 +25,16 @@ namespace VectorHUD.Widgets
 
         private readonly MechJebBridge _mj;
         private readonly MechJebAscentBridge _asc;
-        private readonly LaunchGuidancePopup _launchPopup;
         private readonly TrajectoriesBridge _trj;
-        private readonly ReentryPopup _reentryPopup;
+        private readonly Func<bool> _isReentryUiOpen;
         private readonly PlaneModeController _planeMode;
         private readonly VectorHudSettings _cfg;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(32);
 
         private VectorNavBallGraphic _navBall;
-        private TextMeshProUGUI _frameLbl, _velVal, _guidLbl, _ascLbl, _trjLbl, _thrVal, _gVal, _hdgVal, _pitVal, _rolVal;
-        private VectorRectGraphic _topSeam, _frameBg, _guidBg, _ascBg, _ascIcon, _trjBg, _trjIcon, _thrBar, _gBar, _gPeakTick, _vSeam, _attCloseBg, _botBg;
+        private TextMeshProUGUI _frameLbl, _velVal, _guidLbl, _plnLbl, _thrVal, _gVal, _hdgVal, _pitVal, _rolVal;
+        private VectorRectGraphic _frameBg, _guidBg, _plnBg, _thrBar, _gBar, _gPeakTick, _attCloseBg, _botBg;
         private RectTransform _navPaneRt, _railPaneRt;
-        private WidgetLayoutVariant _variant = WidgetLayoutVariant.Default;
 
         // Vessel system buttons
         private VectorRectGraphic _rcsBg, _brkBg, _gearBg, _lghtBg;
@@ -102,7 +100,6 @@ namespace VectorHUD.Widgets
             if (_trjGuidActive || !CanUseTrjGuid) return;
             _trjGuidArmed = true;
             SyncBankConfigToSolver();
-            RefreshTrjButtonVisual();
             OnTrjGuidChanged?.Invoke();
         }
 
@@ -182,82 +179,67 @@ namespace VectorHUD.Widgets
         private float _lastPeakGY = -1f;
         private Color _lastGCol = Color.clear;
 
-        public NavControlWidget(Transform canvasRoot, MechJebBridge mj, MechJebAscentBridge asc, LaunchGuidancePopup launchPopup, TrajectoriesBridge trj, ReentryPopup reentryPopup, VectorHudSettings cfg, PlaneModeController planeMode = null)
+        public NavControlWidget(
+            Transform canvasRoot,
+            MechJebBridge mj,
+            MechJebAscentBridge asc,
+            TrajectoriesBridge trj,
+            VectorHudSettings cfg,
+            PlaneModeController planeMode = null,
+            Func<bool> isReentryUiOpen = null)
         {
             _mj = mj;
             _asc = asc;
-            _launchPopup = launchPopup;
             _trj = trj;
-            _reentryPopup = reentryPopup;
+            _isReentryUiOpen = isReentryUiOpen;
             _planeMode = planeMode;
             _cfg = cfg;
             _bankCtrl.TerminalExtension = _taemCtrl;
             _bankCtrl.StarshipTerminalExtension = _starshipCtrl;
-            Frame = WidgetFrame.Create("nav", canvasRoot, 380f, 300f, 188f);
+
+            Frame = WidgetFrame.Create(
+                "nav", canvasRoot,
+                CornerAnchor.BottomLeft,
+                372f, 296f,
+                WingExpandDir.Right, 188f, 0f, wingAlignEnd: true);
+
             BuildCore(cfg);
             BuildAttWing();
-            if (_launchPopup != null)
-                _launchPopup.OnVisibilityChanged += RefreshAscButtonVisual;
-            if (_reentryPopup != null)
-                _reentryPopup.OnVisibilityChanged += RefreshTrjButtonVisual;
             RefreshGuidanceStyles();
-            RefreshAscButtonVisual();
-            RefreshTrjButtonVisual();
-            Frame.OnWingSideChanged += ApplySideLayout;
-            ApplySideLayout(Frame.IsWingFlippedLeft);
         }
 
         private void BuildCore(VectorHudSettings cfg)
         {
             Transform root = Frame.ContentRect;
 
-            // TOP BAR (h = 30)
-            _topSeam = VectorResources.CreatePanel("TopSeam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 30f, 380f, 1f);
-
-            VectorResources.CreateButton("FrameBtn", root, "OBT", 9.5f, CycleSpeedFrame, out _frameBg, out _frameLbl);
-            VectorResources.SetButtonStyle(_frameBg, _frameLbl, VectorResources.Surface1, VectorResources.LineStrong, VectorResources.Fg);
+            // TOP BAR (h = 30): Clean & symmetric [OBT] — VELOCITY HERO — [PLN*] [GUID/SAS]
+            VectorResources.CreateButton("FrameBtn", root, "OBT", 9.0f, CycleSpeedFrame, out _frameBg, out _frameLbl);
+            VectorResources.SetButtonStyle(_frameBg, _frameLbl, VectorResources.Surface1, Color.clear, VectorResources.Fg);
             VectorResources.SetTopLeft(_frameBg.rectTransform, 8f, 5f, 44f, 20f);
 
-            _velVal = VectorResources.CreateText("VelVal", root, "0.0 m/s", 16.0f, VectorResources.Fg, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(_velVal.rectTransform, 54f, 2f, 160f, 26f);
+            _velVal = VectorResources.CreateText("VelVal", root, "0.0 m/s", 16.5f, VectorResources.Fg, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(_velVal.rectTransform, 56f, 2f, 204f, 26f);
 
-            VectorResources.CreateButton("TrjBtn", root, "TRJ", 8.6f, () => _reentryPopup?.Toggle(), out _trjBg, out _trjLbl);
-            VectorResources.SetTopLeft(_trjBg.rectTransform, 216f, 5f, 46f, 20f);
-            VectorResources.Stretch(_trjLbl.rectTransform, 13f, 0f, 2f, 0f);
-            _trjIcon = VectorResources.CreatePanel("TrjIco", _trjBg.transform, Color.clear, Color.clear, 0f, false);
-            _trjIcon.Glyph = VectorGlyphType.Trajectory;
-            _trjIcon.GlyphColor = VectorResources.Fg2;
-            VectorResources.SetTopLeft(_trjIcon.rectTransform, 3f, 3f, 12f, 14f);
-            if (_trj == null || !_trj.IsInstalled) _trjBg.gameObject.SetActive(false);
+            // Context-only Plane Mode indicator (visible ONLY when Plane Mode is ON — 0 noise at rest!)
+            VectorResources.CreateButton("PlnPill", root, "PLN", 7.6f, () => _planeMode?.Toggle(true), out _plnBg, out _plnLbl);
+            VectorResources.SetButtonStyle(_plnBg, _plnLbl, VectorResources.AmberFill, Color.clear, VectorResources.Amber);
+            VectorResources.SetTopLeft(_plnBg.rectTransform, 264f, 6f, 36f, 18f);
+            _plnBg.gameObject.SetActive(false);
 
-            VectorResources.CreateButton("AscBtn", root, "ASC", 8.6f, () => _launchPopup?.Toggle(), out _ascBg, out _ascLbl);
-            VectorResources.SetTopLeft(_ascBg.rectTransform, 266f, 5f, 48f, 20f);
-            VectorResources.Stretch(_ascLbl.rectTransform, 13f, 0f, 2f, 0f);
-            _ascIcon = VectorResources.CreatePanel("AscIco", _ascBg.transform, Color.clear, Color.clear, 0f, false);
-            _ascIcon.Glyph = VectorGlyphType.Rocket;
-            _ascIcon.GlyphColor = VectorResources.Fg2;
-            VectorResources.SetTopLeft(_ascIcon.rectTransform, 3f, 3f, 12f, 14f);
-            if (_asc == null || !_mj.IsMechJebInstalled) _ascBg.gameObject.SetActive(false);
+            VectorResources.CreateButton("GuidMaster", root, "OFF", 9.0f, ToggleGuidMaster, out _guidBg, out _guidLbl);
+            VectorResources.SetTopLeft(_guidBg.rectTransform, 306f, 5f, 58f, 20f);
 
-            VectorResources.CreateButton("GuidMaster", root, "OFF", 9.5f, ToggleGuidMaster, out _guidBg, out _guidLbl);
-            VectorResources.SetTopLeft(_guidBg.rectTransform, 318f, 5f, 54f, 20f);
-
-            // Vertical seam between NavBall area (286px) and Guidance Rail (93px)
-            _vSeam = VectorResources.CreatePanel("VSeam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(_vSeam.rectTransform, 286f, 31f, 1f, 237f);
-
-            // NavBall + THR/G + HDG/PIT/ROL sub-container (mirrors cleanly when ATT flips left!)
+            // NavBall + THR/G + HDG/PIT/ROL container (280x235)
             var navPane = VectorResources.CreateUIObject("NavPane", root);
             _navPaneRt = navPane.GetComponent<RectTransform>();
-            VectorResources.SetTopLeft(_navPaneRt, 0f, 31f, 286f, 237f);
+            VectorResources.SetTopLeft(_navPaneRt, 0f, 30f, 280f, 235f);
             Transform np = navPane.transform;
 
-            var thrLbl = VectorResources.CreateText("ThrLbl", np, "THR", 8f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(thrLbl.rectTransform, 5f, 4f, 34f, 14f);
+            var thrLbl = VectorResources.CreateText("ThrLbl", np, "THR", 7.8f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(thrLbl.rectTransform, 4f, 4f, 34f, 14f);
 
             var thrTrack = VectorResources.CreatePanel("ThrTrack", np, new Color(1f, 1f, 1f, 0.10f), Color.clear, 0f);
-            VectorResources.SetTopLeft(thrTrack.rectTransform, 19f, 21f, 5f, 152f);
+            VectorResources.SetTopLeft(thrTrack.rectTransform, 18f, 21f, 5f, 150f);
             _thrBar = VectorResources.CreatePanel("ThrBar", thrTrack.transform, VectorResources.Fg, Color.clear, 0f);
             _thrBar.rectTransform.anchorMin = new Vector2(0f, 0f);
             _thrBar.rectTransform.anchorMax = new Vector2(1f, 0f);
@@ -266,19 +248,19 @@ namespace VectorHUD.Widgets
             _thrBar.rectTransform.sizeDelta = new Vector2(0f, 2f);
 
             _thrVal = VectorResources.CreateText("ThrVal", np, "0%", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(_thrVal.rectTransform, 2f, 176f, 40f, 15f);
+            VectorResources.SetTopLeft(_thrVal.rectTransform, 1f, 174f, 40f, 15f);
 
             var navGo = VectorResources.CreateUIObject("NavBall", np);
             _navBall = navGo.AddComponent<VectorNavBallGraphic>();
             _navBall.Theme = cfg.NavTheme;
             _navBall.raycastTarget = false;
-            VectorResources.SetTopLeft(_navBall.rectTransform, 46f, 4f, 194f, 194f);
+            VectorResources.SetTopLeft(_navBall.rectTransform, 43f, 4f, 194f, 194f);
 
-            var gLbl = VectorResources.CreateText("GLbl", np, "G", 8f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(gLbl.rectTransform, 249f, 4f, 30f, 14f);
+            var gLbl = VectorResources.CreateText("GLbl", np, "G", 7.8f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(gLbl.rectTransform, 244f, 4f, 30f, 14f);
 
             var gTrack = VectorResources.CreatePanel("GTrack", np, new Color(1f, 1f, 1f, 0.10f), Color.clear, 0f);
-            VectorResources.SetTopLeft(gTrack.rectTransform, 261f, 21f, 5f, 152f);
+            VectorResources.SetTopLeft(gTrack.rectTransform, 256f, 21f, 5f, 150f);
             _gBar = VectorResources.CreatePanel("GBar", gTrack.transform, VectorResources.Ok, Color.clear, 0f);
             _gBar.rectTransform.anchorMin = new Vector2(0f, 0f);
             _gBar.rectTransform.anchorMax = new Vector2(1f, 0f);
@@ -296,19 +278,16 @@ namespace VectorHUD.Widgets
             _gPeakTick.gameObject.SetActive(false);
 
             _gVal = VectorResources.CreateText("GVal", np, "1.0", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(_gVal.rectTransform, 245f, 176f, 38f, 15f);
-
-            var angSeam = VectorResources.CreatePanel("AngSeam", np, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(angSeam.rectTransform, 8f, 200f, 270f, 1f);
+            VectorResources.SetTopLeft(_gVal.rectTransform, 240f, 174f, 38f, 15f);
 
             BuildAngleCell(np, "HDG", 8f, out _hdgVal);
-            BuildAngleCell(np, "PIT", 98f, out _pitVal);
-            BuildAngleCell(np, "ROL", 188f, out _rolVal);
+            BuildAngleCell(np, "PIT", 95f, out _pitVal);
+            BuildAngleCell(np, "ROL", 182f, out _rolVal);
 
-            // Guidance Rail sub-container (stays directly adjacent to ATT wing on whichever side it opens!)
+            // Right Guidance Rail (92x235, sits directly adjacent to right-expanding ATT wing)
             var railPane = VectorResources.CreateUIObject("RailPane", root);
             _railPaneRt = railPane.GetComponent<RectTransform>();
-            VectorResources.SetTopLeft(_railPaneRt, 287f, 31f, 93f, 237f);
+            VectorResources.SetTopLeft(_railPaneRt, 280f, 30f, 92f, 235f);
             Transform rp = railPane.transform;
 
             string[] names = { "HOLD", "PRO", "RET", "NML", "ANM", "RAD+", "RAD-", "TGT", "ATGT", "NODE", "ATT" };
@@ -332,58 +311,56 @@ namespace VectorHUD.Widgets
                     _gBgs[i].GlyphColor = VectorResources.Fg2;
                     _gBgs[i].GlyphOffset = new Vector2(-20f, 0f);
                     VectorResources.Stretch(_gLbls[i].rectTransform, 27f, 0f, 4f, 0f);
-                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f, 5f, 81f, 30f);
+                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 4f, 4f, 80f, 30f);
                 }
                 else if (glyphs[i] != VectorGlyphType.None)
                 {
-                    // Pure-vector AA icon button (zero child TMP / batches cleanly with button geometry!)
                     VectorResources.CreateIconButton("G_" + names[i], rp, glyphs[i], () => OnGuidanceClick(cmd), out _gBgs[i]);
                     _gLbls[i] = null;
                     int r = (i - 1) / 2;
                     int c = (i - 1) % 2;
-                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f + c * 42f, 39f + r * 38f, 39f, 34f);
+                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 4f + c * 42f, 38f + r * 38f, 38f, 34f);
                 }
                 else
                 {
                     VectorResources.CreateButton("G_" + names[i], rp, names[i], 8.5f, () => OnGuidanceClick(cmd), out _gBgs[i], out _gLbls[i]);
                     int r = (i - 1) / 2;
                     int c = (i - 1) % 2;
-                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f + c * 42f, 39f + r * 38f, 39f, 34f);
+                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 4f + c * 42f, 38f + r * 38f, 38f, 34f);
                 }
             }
 
-            // BOTTOM BAR: RCS / BRK / GEAR / LGHT + Slide-to-Abort
-            _botBg = VectorResources.CreatePanel("BotBar", root, new Color(0.024f, 0.031f, 0.043f, 0.65f), VectorResources.Line, 1f);
-            _botBg.BorderBottom = false; _botBg.BorderLeft = false; _botBg.BorderRight = false;
-            VectorResources.SetTopLeft(_botBg.rectTransform, 0f, 268f, 380f, 32f);
+            // BOTTOM BAR: RCS / BRK / GEAR / LGHT + Slide-to-Abort (borderless tonal recess)
+            _botBg = VectorResources.CreatePanel("BotBar", root, new Color(0.020f, 0.027f, 0.039f, 0.72f), Color.clear, 0f);
+            VectorResources.SetTopLeft(_botBg.rectTransform, 0f, 265f, 372f, 31f);
 
             VectorResources.CreateButton("RCS", root, "RCS", 8.5f, () => ToggleActionGroup(KSPActionGroup.RCS), out _rcsBg, out _rcsLbl);
-            VectorResources.SetTopLeft(_rcsBg.rectTransform, 8f, 273f, 40f, 22f);
+            VectorResources.SetTopLeft(_rcsBg.rectTransform, 8f, 270f, 40f, 21f);
 
             VectorResources.CreateButton("BRK", root, "BRK", 8.5f, () => ToggleActionGroup(KSPActionGroup.Brakes), out _brkBg, out _brkLbl);
-            VectorResources.SetTopLeft(_brkBg.rectTransform, 52f, 273f, 40f, 22f);
+            VectorResources.SetTopLeft(_brkBg.rectTransform, 52f, 270f, 40f, 21f);
 
             VectorResources.CreateButton("GEAR", root, "GEAR", 8.5f, () => ToggleActionGroup(KSPActionGroup.Gear), out _gearBg, out _gearLbl);
-            VectorResources.SetTopLeft(_gearBg.rectTransform, 96f, 273f, 44f, 22f);
+            VectorResources.SetTopLeft(_gearBg.rectTransform, 96f, 270f, 44f, 21f);
 
             VectorResources.CreateButton("LGHT", root, "LGHT", 8.5f, () => ToggleActionGroup(KSPActionGroup.Light), out _lghtBg, out _lghtLbl);
-            VectorResources.SetTopLeft(_lghtBg.rectTransform, 144f, 273f, 44f, 22f);
+            VectorResources.SetTopLeft(_lghtBg.rectTransform, 144f, 270f, 44f, 21f);
 
             BuildSlideToAbort(root);
         }
 
         private void BuildAngleCell(Transform parent, string label, float x, out TextMeshProUGUI valText)
         {
-            var k = VectorResources.CreateText("K_" + label, parent, label, 8f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(k.rectTransform, x, 202f, 90f, 13f);
-            valText = VectorResources.CreateText("V_" + label, parent, "000.0°", 12f, VectorResources.Fg, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(valText.rectTransform, x, 215f, 90f, 20f);
+            var k = VectorResources.CreateText("K_" + label, parent, label, 7.5f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(k.rectTransform, x, 200f, 88f, 13f);
+            valText = VectorResources.CreateText("V_" + label, parent, "000.0°", 11.8f, VectorResources.Fg, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(valText.rectTransform, x, 213f, 88f, 20f);
         }
 
         private void BuildSlideToAbort(Transform parent)
         {
             _abortTrackBg = VectorResources.CreatePanel("AbortTrack", parent, VectorResources.WellBg, new Color(0.937f, 0.267f, 0.267f, 0.45f), 1f, true);
-            VectorResources.SetTopLeft(_abortTrackBg.rectTransform, 250f, 273f, 122f, 22f);
+            VectorResources.SetTopLeft(_abortTrackBg.rectTransform, 242f, 270f, 122f, 21f);
 
             _abortFill = VectorResources.CreatePanel("AbortFill", _abortTrackBg.transform, Color.clear, Color.clear, 0f);
             _abortFill.UseProgressFill = true;
@@ -393,9 +370,9 @@ namespace VectorHUD.Widgets
             _abortLbl = VectorResources.CreateText("AbortLbl", _abortTrackBg.transform, "ABORT", 8.5f, new Color(0.937f, 0.267f, 0.267f, 0.85f), TextAlignmentOptions.Center, FontStyles.Bold);
             VectorResources.Stretch(_abortLbl.rectTransform, 22f, 0f, 2f, 0f);
 
-            var thumbBg = VectorResources.CreatePanel("AbortThumb", _abortTrackBg.transform, VectorResources.DangerFill, VectorResources.Danger, 1f, true);
+            var thumbBg = VectorResources.CreatePanel("AbortThumb", _abortTrackBg.transform, VectorResources.DangerFill, Color.clear, 0f, true);
             _abortThumb = thumbBg.rectTransform;
-            VectorResources.SetTopLeft(_abortThumb, 1f, 1f, 22f, 20f);
+            VectorResources.SetTopLeft(_abortThumb, 1f, 1f, 22f, 19f);
             var arrow = VectorResources.CreateText("ThumbGlyph", thumbBg.transform, "»", 10.5f, VectorResources.Danger, TextAlignmentOptions.Center, FontStyles.Bold);
             VectorResources.Stretch(arrow.rectTransform);
 
@@ -419,7 +396,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_attCloseBg.rectTransform, 160f, 6f, 20f, 20f);
 
             // ROW 2 (y=31..119, h=88): Interactive Relative-Drag HDG Compass + PIT Arc (1:1 nav-control.html!)
-            var hdgCard = VectorResources.CreatePanel("HdgCard", w, VectorResources.WellBg, VectorResources.Line, 1f);
+            var hdgCard = VectorResources.CreatePanel("HdgCard", w, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(hdgCard.rectTransform, 7f, 31f, 85f, 88f);
 
             var hdgGo = VectorResources.CreateUIObject("HdgDial", hdgCard.transform);
@@ -446,7 +423,7 @@ namespace VectorHUD.Widgets
             var hdgCap = VectorResources.CreateText("HC", hdgCard.transform, "HDG", 7.5f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold);
             VectorResources.SetTopLeft(hdgCap.rectTransform, 0f, 73f, 85f, 13f);
 
-            var pitCard = VectorResources.CreatePanel("PitCard", w, VectorResources.WellBg, VectorResources.Line, 1f);
+            var pitCard = VectorResources.CreatePanel("PitCard", w, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(pitCard.rectTransform, 96f, 31f, 85f, 88f);
 
             var pitGo = VectorResources.CreateUIObject("PitDial", pitCard.transform);
@@ -473,7 +450,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_dampLbl.rectTransform, 7f, 119f, 174f, 11f);
 
             // ROW 3 (y=124..148, h=24): Interactive Relative-Drag ROL Bank Bar (double-click resets 0°)
-            var rolCard = VectorResources.CreatePanel("RolCard", w, VectorResources.WellBg, VectorResources.Line, 1f);
+            var rolCard = VectorResources.CreatePanel("RolCard", w, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(rolCard.rectTransform, 7f, 124f, 174f, 24f);
 
             var rolCap = VectorResources.CreateText("RC", rolCard.transform, "ROL", 7.5f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
@@ -515,7 +492,7 @@ namespace VectorHUD.Widgets
 
             var handleArea = VectorResources.CreateUIObject("HandleArea", slGo.transform);
             VectorResources.Stretch(handleArea.GetComponent<RectTransform>());
-            var handleImg = VectorResources.CreatePanel("Handle", handleArea.transform, VectorResources.Accent, VectorResources.WellBg, 1f, true);
+            var handleImg = VectorResources.CreatePanel("Handle", handleArea.transform, VectorResources.Accent, Color.clear, 0f, true);
             handleImg.rectTransform.sizeDelta = new Vector2(8f, 12f);
 
             _stepSlider = slGo.AddComponent<Slider>();
@@ -538,7 +515,7 @@ namespace VectorHUD.Widgets
             _rolInp = BuildAxisRow(w, "R", 230f, d => StepAxis(2, d), txt => ParseAxisInput(2, txt), out _rolInpBg);
 
             // ROW 6 (y=266..292): LOCK ROL + APPLY / LEVEL 0°
-            var footSeam = VectorResources.CreatePanel("AttFootSeam", w, VectorResources.LineSoft, Color.clear, 0f);
+            var footSeam = VectorResources.CreatePanel("AttFootSeam", w, Color.clear, Color.clear, 0f);
             VectorResources.SetTopLeft(footSeam.rectTransform, 0f, 260f, 188f, 1f);
 
             VectorResources.CreateButton("LockRol", w, "LOCK ROL", 8.5f, ToggleLockRoll, out _lockRolBg, out _lockRolLbl);
@@ -579,170 +556,12 @@ namespace VectorHUD.Widgets
         {
             if (_botBg == null) return;
             float op = Mathf.Clamp01(opacity);
-            Color fill = new Color(0.024f, 0.031f, 0.043f, 0.65f * op);
-            Color border = op <= 0.01f
-                ? Color.clear
-                : new Color(VectorResources.Line.r, VectorResources.Line.g, VectorResources.Line.b,
-                    VectorResources.Line.a * Mathf.Lerp(0.35f, 1f, op));
-            if (_botBg.FillColor != fill || _botBg.BorderColor != border)
+            Color fill = new Color(0.020f, 0.027f, 0.039f, 0.72f * op);
+            if (_botBg.FillColor != fill || _botBg.BorderColor != Color.clear)
             {
                 _botBg.FillColor = fill;
-                _botBg.BorderColor = border;
+                _botBg.BorderColor = Color.clear;
                 _botBg.SetVerticesDirty();
-            }
-        }
-
-        public void SetVariant(WidgetLayoutVariant variant)
-        {
-            variant = VectorHudSettings.SanitizeVariant("nav", variant);
-            _variant = variant;
-
-            if (_variant == WidgetLayoutVariant.Vertical)
-            {
-                // Preserves full 194x194 NavBall while saving 94px horizontal width by docking Guidance Rail underneath!
-                Frame.SetCoreSize(286f, 393f);
-                Frame.ConfigureWing(WingDockAxis.Horizontal, 188f, 300f, alignBottom: true);
-
-                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 30f, 286f, 1f);
-                VectorResources.SetTopLeft(_navPaneRt, 0f, 31f, 286f, 237f);
-                VectorResources.SetTopLeft(_vSeam.rectTransform, 0f, 268f, 286f, 1f);
-                VectorResources.SetTopLeft(_railPaneRt, 0f, 269f, 286f, 92f);
-
-                // Top bar: OBT | full-size Velocity | GUID
-                VectorResources.SetTopLeft(_frameBg.rectTransform, 6f, 5f, 42f, 20f);
-                VectorResources.SetTopLeft(_velVal.rectTransform, 52f, 2f, 174f, 26f);
-                VectorResources.SetTopLeft(_guidBg.rectTransform, 230f, 5f, 50f, 20f);
-
-                // Guidance Block Row 1: HOLD + optional TRJ + optional ASC
-                bool hasTrj = _trj != null && _trj.IsInstalled;
-                bool hasAsc = _asc != null && _mj.IsMechJebInstalled;
-                float holdW = (hasTrj && hasAsc) ? 110f : ((hasTrj || hasAsc) ? 186f : 274f);
-                VectorResources.SetTopLeft(_gBgs[0].rectTransform, 6f, 5f, holdW, 22f);
-                _gBgs[0].GlyphOffset = new Vector2(-24f, 0f);
-                _gBgs[0].SetVerticesDirty();
-                VectorResources.Stretch(_gLbls[0].rectTransform, 24f, 0f, 4f, 0f);
-
-                if (hasTrj && hasAsc)
-                {
-                    VectorResources.SetTopLeft(_trjBg.rectTransform, 122f, 274f, 76f, 22f);
-                    VectorResources.SetTopLeft(_trjIcon.rectTransform, 14f, 4f, 12f, 14f);
-                    VectorResources.SetTopLeft(_ascBg.rectTransform, 204f, 274f, 76f, 22f);
-                    VectorResources.SetTopLeft(_ascIcon.rectTransform, 14f, 4f, 12f, 14f);
-                }
-                else if (hasTrj)
-                {
-                    VectorResources.SetTopLeft(_trjBg.rectTransform, 198f, 274f, 82f, 22f);
-                    VectorResources.SetTopLeft(_trjIcon.rectTransform, 16f, 4f, 12f, 14f);
-                }
-                else if (hasAsc)
-                {
-                    VectorResources.SetTopLeft(_ascBg.rectTransform, 198f, 274f, 82f, 22f);
-                    VectorResources.SetTopLeft(_ascIcon.rectTransform, 16f, 4f, 12f, 14f);
-                }
-
-                // Guidance Block Rows 2-3: 5x2 paired vertical columns (PRO/RET, NML/ANM, RAD+/RAD-, TGT/ATGT, NODE/ATT)
-                for (int i = 1; i < _gCmds.Length; i++)
-                {
-                    int col = (i - 1) / 2;
-                    int row = (i - 1) % 2;
-                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f + col * 55.5f, 31f + row * 30f, 52f, 27f);
-                    _gBgs[i].SetVerticesDirty();
-                }
-
-                // Bottom Utility Bar (y = 361..393)
-                VectorResources.SetTopLeft(_botBg.rectTransform, 0f, 361f, 286f, 32f);
-                VectorResources.SetTopLeft(_rcsBg.rectTransform, 6f, 366f, 36f, 22f);
-                VectorResources.SetTopLeft(_brkBg.rectTransform, 45f, 366f, 36f, 22f);
-                VectorResources.SetTopLeft(_gearBg.rectTransform, 84f, 366f, 40f, 22f);
-                VectorResources.SetTopLeft(_lghtBg.rectTransform, 127f, 366f, 40f, 22f);
-                VectorResources.SetTopLeft(_abortTrackBg.rectTransform, 174f, 366f, 106f, 22f);
-            }
-            else
-            {
-                Frame.SetCoreSize(380f, 300f);
-                Frame.ConfigureWing(WingDockAxis.Horizontal, 188f, 0f, alignBottom: false);
-
-                VectorResources.SetTopLeft(_topSeam.rectTransform, 0f, 30f, 380f, 1f);
-                VectorResources.SetTopLeft(_trjIcon.rectTransform, 3f, 3f, 12f, 14f);
-                VectorResources.SetTopLeft(_ascIcon.rectTransform, 3f, 3f, 12f, 14f);
-
-                VectorResources.SetTopLeft(_gBgs[0].rectTransform, 6f, 5f, 81f, 30f);
-                _gBgs[0].GlyphOffset = new Vector2(-20f, 0f);
-                _gBgs[0].SetVerticesDirty();
-                VectorResources.Stretch(_gLbls[0].rectTransform, 27f, 0f, 4f, 0f);
-
-                for (int i = 1; i < _gCmds.Length; i++)
-                {
-                    int r = (i - 1) / 2;
-                    int c = (i - 1) % 2;
-                    VectorResources.SetTopLeft(_gBgs[i].rectTransform, 6f + c * 42f, 39f + r * 38f, 39f, 34f);
-                    _gBgs[i].SetVerticesDirty();
-                }
-
-                VectorResources.SetTopLeft(_botBg.rectTransform, 0f, 268f, 380f, 32f);
-                VectorResources.SetTopLeft(_rcsBg.rectTransform, 8f, 273f, 40f, 22f);
-                VectorResources.SetTopLeft(_brkBg.rectTransform, 52f, 273f, 40f, 22f);
-                VectorResources.SetTopLeft(_gearBg.rectTransform, 96f, 273f, 44f, 22f);
-                VectorResources.SetTopLeft(_lghtBg.rectTransform, 144f, 273f, 44f, 22f);
-                VectorResources.SetTopLeft(_abortTrackBg.rectTransform, 250f, 273f, 122f, 22f);
-            }
-
-            ApplySideLayout(Frame.IsWingFlippedLeft);
-        }
-
-        private void ApplySideLayout(bool flippedLeft)
-        {
-            if (_variant == WidgetLayoutVariant.Vertical)
-            {
-                if (flippedLeft)
-                {
-                    VectorResources.SetTopLeft(_attCloseBg.rectTransform, 7f, 6f, 20f, 20f);
-                    VectorResources.SetTopLeft(_liveBg.rectTransform, 31f, 6f, 72f, 20f);
-                    VectorResources.SetTopLeft(_planBg.rectTransform, 105f, 6f, 72f, 20f);
-                }
-                else
-                {
-                    VectorResources.SetTopLeft(_liveBg.rectTransform, 7f, 6f, 72f, 20f);
-                    VectorResources.SetTopLeft(_planBg.rectTransform, 81f, 6f, 72f, 20f);
-                    VectorResources.SetTopLeft(_attCloseBg.rectTransform, 160f, 6f, 20f, 20f);
-                }
-                return;
-            }
-
-            if (flippedLeft)
-            {
-                // Mirror Guidance Rail to LEFT edge directly adjacent to left-expanding ATT wing!
-                VectorResources.SetTopLeft(_railPaneRt, 0f, 31f, 93f, 237f);
-                VectorResources.SetTopLeft(_vSeam.rectTransform, 93f, 31f, 1f, 237f);
-                VectorResources.SetTopLeft(_navPaneRt, 94f, 31f, 286f, 237f);
-
-                VectorResources.SetTopLeft(_guidBg.rectTransform, 8f, 5f, 54f, 20f);
-                VectorResources.SetTopLeft(_ascBg.rectTransform, 66f, 5f, 48f, 20f);
-                VectorResources.SetTopLeft(_trjBg.rectTransform, 118f, 5f, 46f, 20f);
-                bool hasTrj = _trj != null && _trj.IsInstalled;
-                VectorResources.SetTopLeft(_velVal.rectTransform, hasTrj ? 166f : 118f, 2f, hasTrj ? 158f : 206f, 26f);
-                VectorResources.SetTopLeft(_frameBg.rectTransform, 328f, 5f, 44f, 20f);
-
-                VectorResources.SetTopLeft(_attCloseBg.rectTransform, 7f, 6f, 20f, 20f);
-                VectorResources.SetTopLeft(_liveBg.rectTransform, 31f, 6f, 72f, 20f);
-                VectorResources.SetTopLeft(_planBg.rectTransform, 105f, 6f, 72f, 20f);
-            }
-            else
-            {
-                VectorResources.SetTopLeft(_navPaneRt, 0f, 31f, 286f, 237f);
-                VectorResources.SetTopLeft(_vSeam.rectTransform, 286f, 31f, 1f, 237f);
-                VectorResources.SetTopLeft(_railPaneRt, 287f, 31f, 93f, 237f);
-
-                VectorResources.SetTopLeft(_frameBg.rectTransform, 8f, 5f, 44f, 20f);
-                bool hasTrj = _trj != null && _trj.IsInstalled;
-                VectorResources.SetTopLeft(_velVal.rectTransform, 54f, 2f, hasTrj ? 158f : 208f, 26f);
-                VectorResources.SetTopLeft(_trjBg.rectTransform, 216f, 5f, 46f, 20f);
-                VectorResources.SetTopLeft(_ascBg.rectTransform, 266f, 5f, 48f, 20f);
-                VectorResources.SetTopLeft(_guidBg.rectTransform, 318f, 5f, 54f, 20f);
-
-                VectorResources.SetTopLeft(_liveBg.rectTransform, 7f, 6f, 72f, 20f);
-                VectorResources.SetTopLeft(_planBg.rectTransform, 81f, 6f, 72f, 20f);
-                VectorResources.SetTopLeft(_attCloseBg.rectTransform, 160f, 6f, 20f, 20f);
             }
         }
 
@@ -917,9 +736,10 @@ namespace VectorHUD.Widgets
             // Keep Trajectories telemetry fresh even if Altimetry is hidden (internally rate-limited at 12.5 Hz)
             _trj?.Poll(v);
 
+            bool reentryUiOpen = _isReentryUiOpen != null && _isReentryUiOpen();
             bool bankMode = _cfg.ReentryMode == ReentryGuidMode.BankSTurn;
             bool needBankEval = bankMode && _trj != null && _trj.IsInstalled && !v.LandedOrSplashed &&
-                                (_trjGuidActive || _trj.DisplayTrajectories || (_reentryPopup != null && _reentryPopup.IsOpen));
+                                (_trjGuidActive || _trj.DisplayTrajectories || reentryUiOpen);
             if (!needBankEval && _bankCtrl.HasValidCue)
                 _bankCtrl.Reset();
 
@@ -939,7 +759,7 @@ namespace VectorHUD.Widgets
                 {
                     bankValid = _bankCtrl.UpdateGuidance(v, _trj, _cfg, out bankNose, out bankDorsal);
                     if (!_bankCtrl.IsTerminalExtensionActive)
-                        _taemCtrl.RefreshRunwayAndOverlay(v, _trj, _cfg, _trj.DisplayTrajectories || _trjGuidActive || _taemCtrl.Phase == TaemPhase.HandedOff || (_reentryPopup != null && _reentryPopup.IsOpen));
+                        _taemCtrl.RefreshRunwayAndOverlay(v, _trj, _cfg, _trj.DisplayTrajectories || _trjGuidActive || _taemCtrl.Phase == TaemPhase.HandedOff || reentryUiOpen);
                 }
                 else
                 {
@@ -967,7 +787,6 @@ namespace VectorHUD.Widgets
                     _guidOn = v.ActionGroups[KSPActionGroup.SAS];
                     _activeCmd = GuidanceCommand.Hold;
                     RefreshGuidanceStyles();
-                    RefreshTrjButtonVisual();
                     ScreenMessages.PostScreenMessage(sMsg, 5.0f, ScreenMessageStyle.UPPER_CENTER);
                 }
 
@@ -1064,7 +883,7 @@ namespace VectorHUD.Widgets
 
             // Trajectories native Vector NavBall entry guidance markers (Planned ref + Corrected/Banked steering + Rim Bank Cue!)
             bool showTrajMarkers = _trj != null && _trj.IsInstalled && _trj.HasNavGuidance &&
-                                   (_trjGuidActive || _trj.HasTarget || _trj.DisplayTrajectories || (_reentryPopup != null && _reentryPopup.IsOpen));
+                                   (_trjGuidActive || _trj.HasTarget || _trj.DisplayTrajectories || reentryUiOpen);
             if (showTrajMarkers)
             {
                 _navBall.TrajPlanned = new NavMarkerData { WorldDir = _trj.PlannedDir, Valid = _trj.PlannedDir.sqrMagnitude > 0.01f };
@@ -1109,7 +928,7 @@ namespace VectorHUD.Widgets
                 _fmt.Clear(); _fmt.AppendFixed(_curRol, 1, false, true); _fmt.Append('°'); _fmt.Commit(_rolVal);
 
                 float thr = Mathf.Clamp01(FlightInputHandler.state.mainThrottle);
-                float thrH = Mathf.Max(2f, 152f * thr);
+                float thrH = Mathf.Max(2f, 150f * thr);
                 if (Mathf.Abs(thrH - _lastThrH) > 0.15f)
                 {
                     _lastThrH = thrH;
@@ -1118,7 +937,7 @@ namespace VectorHUD.Widgets
                 _fmt.Clear(); _fmt.AppendInt(Mathf.RoundToInt(thr * 100f)); _fmt.Append('%'); _fmt.Commit(_thrVal);
 
                 float gee = (float)v.geeForce;
-                float gH = Mathf.Max(2f, 152f * Mathf.Clamp01(gee / 6f));
+                float gH = Mathf.Max(2f, 150f * Mathf.Clamp01(gee / 6f));
                 Color gCol = gee > 4.5f ? VectorResources.Danger : (gee > 3f ? VectorResources.Amber : VectorResources.Ok);
                 if (Mathf.Abs(gH - _lastGH) > 0.15f)
                 {
@@ -1139,7 +958,7 @@ namespace VectorHUD.Widgets
                     _gPeakTick.gameObject.SetActive(showPeakG);
                 if (showPeakG)
                 {
-                    float pY = 152f * Mathf.Clamp01(_trj.MaxGForce / 6f);
+                    float pY = 150f * Mathf.Clamp01(_trj.MaxGForce / 6f);
                     if (Mathf.Abs(pY - _lastPeakGY) > 0.25f)
                     {
                         _lastPeakGY = pY;
@@ -1149,6 +968,11 @@ namespace VectorHUD.Widgets
                     if (_gPeakTick.FillColor != pCol) { _gPeakTick.FillColor = pCol; _gPeakTick.SetVerticesDirty(); }
                 }
 
+                // Context-only Plane Mode indicator pill
+                bool plnOn = _planeMode != null && _planeMode.IsEnabled;
+                if (_plnBg.gameObject.activeSelf != plnOn)
+                    _plnBg.gameObject.SetActive(plnOn);
+
                 // Sync system button states (dirty-guarded -> 0 rebuilds in steady state)
                 SyncSysBtn(_rcsBg, _rcsLbl, v.ActionGroups[KSPActionGroup.RCS], VectorResources.Ok, VectorResources.OkFill);
                 SyncSysBtn(_brkBg, _brkLbl, v.ActionGroups[KSPActionGroup.Brakes], VectorResources.Amber, VectorResources.AmberFill);
@@ -1156,8 +980,7 @@ namespace VectorHUD.Widgets
                 SyncSysBtn(_lghtBg, _lghtLbl, v.ActionGroups[KSPActionGroup.Light], VectorResources.Accent, VectorResources.AccentFill);
 
                 SyncStockSasState(v);
-                RefreshAscButtonVisual();
-                RefreshTrjButtonVisual();
+                RefreshGuidMasterTakeover();
             }
         }
 
@@ -1250,49 +1073,18 @@ namespace VectorHUD.Widgets
             RefreshGuidanceStyles();
         }
 
-        private void RefreshAscButtonVisual()
+        private void RefreshGuidMasterTakeover()
         {
-            if (_ascBg == null || !_ascBg.gameObject.activeSelf) return;
-            bool engaged = _asc != null && _asc.IsEngaged;
-            bool timed = _asc != null && _asc.IsTimedLaunch;
-            bool open = _launchPopup != null && _launchPopup.IsOpen;
-
-            Color icoCol;
-            if (timed)
-            {
-                VectorResources.SetButtonStyle(_ascBg, _ascLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-                icoCol = VectorResources.Amber;
-            }
-            else if (engaged)
-            {
-                VectorResources.SetButtonStyle(_ascBg, _ascLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
-                icoCol = VectorResources.Ok;
-            }
-            else if (open)
-            {
-                VectorResources.SetButtonStyle(_ascBg, _ascLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
-                icoCol = VectorResources.Accent;
-            }
-            else
-            {
-                VectorResources.SetButtonStyle(_ascBg, _ascLbl, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
-                icoCol = VectorResources.Fg2;
-            }
-            if (_ascIcon.GlyphColor != icoCol)
-            {
-                _ascIcon.GlyphColor = icoCol;
-                _ascIcon.SetVerticesDirty();
-            }
-
-            if (engaged)
+            bool ascEngaged = _asc != null && _asc.IsEngaged;
+            if (ascEngaged)
             {
                 if (_guidLbl.text != "ASC") _guidLbl.text = "ASC";
-                VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
+                VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.OkFill, Color.clear, VectorResources.Ok);
             }
             else if (_trjGuidActive)
             {
                 if (_guidLbl.text != "TRJ") _guidLbl.text = "TRJ";
-                VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
+                VectorResources.SetButtonStyle(_guidBg, _guidLbl, VectorResources.OkFill, Color.clear, VectorResources.Ok);
             }
             else if (_guidLbl.text == "ASC" || _guidLbl.text == "TRJ")
             {
@@ -1310,7 +1102,6 @@ namespace VectorHUD.Widgets
             if (_trjGuidArmed)
             {
                 _trjGuidArmed = false;
-                RefreshTrjButtonVisual();
                 OnTrjGuidChanged?.Invoke();
                 return;
             }
@@ -1329,8 +1120,7 @@ namespace VectorHUD.Widgets
             _hasLastCmdAtt = false;
             SyncBankConfigToSolver();
             _nextTrjGuidTime = 0f;
-            RefreshAscButtonVisual();
-            RefreshTrjButtonVisual();
+            RefreshGuidMasterTakeover();
             OnTrjGuidChanged?.Invoke();
         }
 
@@ -1350,7 +1140,6 @@ namespace VectorHUD.Widgets
                 _mj.ApplyGuidance(FlightGlobals.ActiveVessel, GuidanceCommand.Off, FlightGlobals.speedDisplayMode);
             }
             RefreshGuidanceStyles();
-            RefreshTrjButtonVisual();
             OnTrjGuidChanged?.Invoke();
         }
 
@@ -1382,7 +1171,6 @@ namespace VectorHUD.Widgets
             }
 
             RefreshGuidanceStyles();
-            RefreshTrjButtonVisual();
             OnTrjGuidChanged?.Invoke();
         }
 
@@ -1532,50 +1320,10 @@ namespace VectorHUD.Widgets
             }
         }
 
-        private void RefreshTrjButtonVisual()
-        {
-            if (_trjBg == null || !_trjBg.gameObject.activeSelf) return;
-            bool open = _reentryPopup != null && _reentryPopup.IsOpen;
-            bool disp = _trj != null && _trj.DisplayTrajectories;
-            bool hasTgt = _trj != null && _trj.HasTarget && _trj.HasImpact;
-
-            Color icoCol;
-            if (open)
-            {
-                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.AccentFill, VectorResources.Accent, VectorResources.Accent);
-                icoCol = VectorResources.Accent;
-            }
-            else if (_trjGuidActive)
-            {
-                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
-                icoCol = VectorResources.Ok;
-            }
-            else if (hasTgt)
-            {
-                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-                icoCol = VectorResources.Amber;
-            }
-            else if (disp)
-            {
-                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
-                icoCol = VectorResources.Ok;
-            }
-            else
-            {
-                VectorResources.SetButtonStyle(_trjBg, _trjLbl, VectorResources.Surface1, VectorResources.Line, VectorResources.Fg2);
-                icoCol = VectorResources.Fg2;
-            }
-            if (_trjIcon.GlyphColor != icoCol)
-            {
-                _trjIcon.GlyphColor = icoCol;
-                _trjIcon.SetVerticesDirty();
-            }
-        }
-
         private static void SyncSysBtn(VectorRectGraphic bg, TextMeshProUGUI lbl, bool on, Color acc, Color fill)
         {
-            if (on) VectorResources.SetButtonStyle(bg, lbl, fill, acc, acc);
-            else VectorResources.SetButtonStyle(bg, lbl, VectorResources.Surface1, VectorResources.Line, VectorResources.FgDim);
+            if (on) VectorResources.SetButtonStyle(bg, lbl, fill, Color.clear, acc);
+            else VectorResources.SetButtonStyle(bg, lbl, VectorResources.Surface1, Color.clear, VectorResources.FgDim);
         }
 
         private void CycleSpeedFrame() => FlightGlobals.CycleSpeedModes();
@@ -1790,16 +1538,17 @@ namespace VectorHUD.Widgets
             if (_pitInp != null && !_pitInp.isFocused) VectorResources.SetInputTextQuiet(_pitInp, _attPit.ToString("+0.0;-0.0;0.0") + "°");
             if (_rolInp != null && !_rolInp.isFocused) VectorResources.SetInputTextQuiet(_rolInp, _attRol.ToString("+0.0;-0.0;0.0") + "°");
 
-            SetAxisBorder(_hdgInpBg, _planMode && Math.Abs(_attHdg - _appHdg) > 0.05);
-            SetAxisBorder(_pitInpBg, _planMode && Math.Abs(_attPit - _appPit) > 0.05);
-            SetAxisBorder(_rolInpBg, _planMode && Math.Abs(_attRol - _appRol) > 0.05);
+            SetAxisBorder(_hdgInp, _hdgInpBg, _planMode && Math.Abs(_attHdg - _appHdg) > 0.05);
+            SetAxisBorder(_pitInp, _pitInpBg, _planMode && Math.Abs(_attPit - _appPit) > 0.05);
+            SetAxisBorder(_rolInp, _rolInpBg, _planMode && Math.Abs(_attRol - _appRol) > 0.05);
         }
 
-        private static void SetAxisBorder(VectorRectGraphic bg, bool dirtyPlan)
+        private static void SetAxisBorder(TMP_InputField inp, VectorRectGraphic bg, bool dirtyPlan)
         {
             if (bg == null) return;
-            bg.BorderColor = dirtyPlan ? VectorResources.Accent : VectorResources.LineStrong;
-            bg.FillColor = dirtyPlan ? new Color(0.220f, 0.741f, 0.973f, 0.08f) : VectorResources.WellBg;
+            bool showLine = dirtyPlan || (inp != null && inp.isFocused);
+            bg.BorderColor = showLine ? VectorResources.Accent : Color.clear;
+            bg.FillColor = dirtyPlan ? new Color(0.220f, 0.741f, 0.973f, 0.12f) : VectorResources.WellBg;
             bg.SetVerticesDirty();
         }
 

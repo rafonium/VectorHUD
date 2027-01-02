@@ -61,6 +61,7 @@ namespace VectorHUD.Widgets
         private readonly VectorRectGraphic[] _clsBgs = new VectorRectGraphic[3];
         private readonly TextMeshProUGUI[] _clsLbls = new TextMeshProUGUI[3];
         private TMP_InputField _inpBudgetDv, _inpMaxAoA, _inpMaxG, _inpMaxOrbits, _inpTaemKm;
+        private TextMeshProUGUI _aoaInputLbl;
         private VectorRectGraphic _btnComputeBg, _btnPlotBg, _btnPlotExecBg, _planStatusBg;
         private TextMeshProUGUI _btnComputeLbl, _btnPlotLbl, _btnPlotExecLbl, _planStatusLbl, _planHeadlineLbl;
         private TextMeshProUGUI _planCorrVal, _planPeakGVal, _planHeatVal, _planMissVal;
@@ -130,7 +131,10 @@ namespace VectorHUD.Widgets
             VectorHudSettings cfg,
             VesselDeltaVProvider dv = null,
             MoarConicsBridge mc = null,
-            MechJebManeuverBridge mnv = null)
+            MechJebManeuverBridge mnv = null,
+            Transform embeddedHost = null,
+            Action onRequestHostShow = null,
+            Action onRequestHostHide = null)
         {
             _trj = trj;
             _far = far;
@@ -138,18 +142,31 @@ namespace VectorHUD.Widgets
             _dv = dv;
             _mc = mc;
             _mnv = mnv;
-            _popup = PopupFrame.Create("ReentryTrajectories", canvasRoot, 428f, 276f, 24f, 26f);
-            _popup.OnClosed += () =>
+            if (embeddedHost != null)
             {
-                _pickingOnMap = false;
-                OnVisibilityChanged?.Invoke();
-            };
+                _popup = PopupFrame.CreateEmbedded("ReentryTrajectories", embeddedHost, 436f, 278f, 24f, 26f);
+                VectorResources.SetTopLeft(_popup.RootRect, 0f, 0f, 436f, 278f);
+                _popup.OnRequestHostShow = onRequestHostShow;
+                _popup.OnRequestHostHide = onRequestHostHide;
+            }
+            else
+            {
+                _popup = PopupFrame.Create("ReentryTrajectories", canvasRoot, 428f, 276f, 24f, 26f);
+                _popup.OnClosed += () =>
+                {
+                    _pickingOnMap = false;
+                    OnVisibilityChanged?.Invoke();
+                };
+            }
 
             BuildHeader();
             BuildBody();
             BuildFooter();
             SwitchTab(0);
         }
+
+        public void RefreshNow() => SyncFromBridge(FlightGlobals.ActiveVessel, true);
+        public void OnHostHidden() => _pickingOnMap = false;
 
         public void BindTrjGuidance(
             Func<bool> isActive,
@@ -261,40 +278,49 @@ namespace VectorHUD.Widgets
         private void BuildHeader()
         {
             Transform h = _popup.HeaderRect;
+            bool emb = _popup.IsEmbedded;
 
-            var title = VectorResources.CreateText("Title", h, "REENTRY", 8.4f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(title.rectTransform, 7f, 5f, 48f, 14f);
+            if (!emb)
+            {
+                var title = VectorResources.CreateText("Title", h, "REENTRY", 8.4f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
+                VectorResources.SetTopLeft(title.rectTransform, 7f, 5f, 48f, 14f);
+            }
 
             string[] tabs = { "PLAN", "ENERGY", "IMP", "DSC", "ADV" };
-            float[] widths = { 38f, 48f, 32f, 34f, 34f };
-            float tx = 58f;
+            float[] widths = emb ? new[] { 46f, 56f, 38f, 40f, 40f } : new[] { 38f, 48f, 32f, 34f, 34f };
+            float tx = emb ? 8f : 58f;
+            float gap = emb ? 4f : 2f;
             for (int i = 0; i < 5; i++)
             {
                 int idx = i;
-                VectorResources.CreateButton("RT_" + i, h, tabs[i], 7.2f, () => SwitchTab(idx), out _tabBgs[i], out _tabLbls[i]);
+                VectorResources.CreateButton("RT_" + i, h, tabs[i], 7.3f, () => SwitchTab(idx), out _tabBgs[i], out _tabLbls[i]);
                 VectorResources.SetTopLeft(_tabBgs[i].rectTransform, tx, 4f, widths[i], 16f);
-                tx += widths[i] + 2f;
+                tx += widths[i] + gap;
             }
 
+            float mapX = emb ? 342f : 316f;
+            float fltX = emb ? 387f : 357f;
+            float mfW = emb ? 41f : 38f;
             VectorResources.CreateButton("HdrMap", h, "MAP", 7.2f, () =>
             {
                 _trj.DisplayTrajectories = !_trj.DisplayTrajectories;
                 SyncFromBridge(FlightGlobals.ActiveVessel, true);
                 OnVisibilityChanged?.Invoke();
             }, out _hdrMapBg, out _hdrMapLbl);
-            VectorResources.SetTopLeft(_hdrMapBg.rectTransform, 316f, 4f, 38f, 16f);
+            VectorResources.SetTopLeft(_hdrMapBg.rectTransform, mapX, 4f, mfW, 16f);
 
             VectorResources.CreateButton("HdrFlt", h, "FLT", 7.2f, () =>
             {
                 _trj.DisplayInFlight = !_trj.DisplayInFlight;
                 SyncFromBridge(FlightGlobals.ActiveVessel, true);
             }, out _hdrFltBg, out _hdrFltLbl);
-            VectorResources.SetTopLeft(_hdrFltBg.rectTransform, 357f, 4f, 38f, 16f);
+            VectorResources.SetTopLeft(_hdrFltBg.rectTransform, fltX, 4f, mfW, 16f);
         }
 
         private void BuildBody()
         {
-            VectorResources.Stretch(_popup.BodyRect, 6f, 29f, 6f, 31f); // 416 x 216
+            float sidePad = _popup.IsEmbedded ? 10f : 6f;
+            VectorResources.Stretch(_popup.BodyRect, sidePad, 29f, sidePad, 31f); // Exact 416 x 218 internal canvas
 
             for (int i = 0; i < 5; i++)
             {
@@ -312,19 +338,20 @@ namespace VectorHUD.Widgets
         private void BuildFooter()
         {
             Transform f = _popup.FooterRect;
+            float dx = _popup.IsEmbedded ? 8f : 0f;
 
             _statusDot = VectorResources.CreatePanel("SDot", f, VectorResources.FgDim, Color.clear, 0f);
             VectorResources.SetTopLeft(_statusDot.rectTransform, 8f, 10f, 6f, 6f);
 
             _statusLbl = VectorResources.CreateText("SLbl", f, "--", 8.0f, VectorResources.Fg2, TextAlignmentOptions.Left, FontStyles.Bold, true);
-            VectorResources.SetTopLeft(_statusLbl.rectTransform, 19f, 5f, 230f, 16f);
+            VectorResources.SetTopLeft(_statusLbl.rectTransform, 19f, 5f, 230f + dx, 16f);
 
             VectorResources.CreateButton("FootGuid", f, "GUID", 7.8f, () =>
             {
                 _onToggleTrjGuid?.Invoke();
                 RefreshGuidFooterButton();
             }, out _footGuidBg, out _footGuidLbl);
-            VectorResources.SetTopLeft(_footGuidBg.rectTransform, 254f, 4f, 66f, 18f);
+            VectorResources.SetTopLeft(_footGuidBg.rectTransform, 254f + dx, 4f, 66f, 18f);
             _footGuidBg.gameObject.SetActive(false);
 
             VectorResources.CreateButton("FootToggle", f, "TRAJ ON", 8.0f, () =>
@@ -333,14 +360,14 @@ namespace VectorHUD.Widgets
                 SyncFromBridge(FlightGlobals.ActiveVessel, true);
                 OnVisibilityChanged?.Invoke();
             }, out _footToggleBg, out _footToggleLbl);
-            VectorResources.SetTopLeft(_footToggleBg.rectTransform, 324f, 4f, 96f, 18f);
+            VectorResources.SetTopLeft(_footToggleBg.rectTransform, 324f + dx, 4f, 96f, 18f);
         }
 
         // ==================== TAB 0: PLAN (3-Step Deorbit & Energy Planner) ====================
         private void BuildPlanPane(Transform p)
         {
             // Row 1 (y=0..24): Target Selector Strip
-            var tgtBar = VectorResources.CreatePanel("PlanTgtBar", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var tgtBar = VectorResources.CreatePanel("PlanTgtBar", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(tgtBar.rectTransform, 0f, 0f, 416f, 24f);
 
             VectorResources.CreateButton("PickMap", tgtBar.transform, "PICK MAP", 7.2f, ToggleMapPickMode, out _pickMapBg, out _pickMapLbl);
@@ -369,7 +396,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(clrBg.rectTransform, 376f, 3f, 36f, 18f);
 
             // Row 2 (y=28..76): Vehicle Class + Smart Window Controls (CHEAP/EARLY, OPT/EXACT, 1N/2N, PASS) + Inputs
-            var inpWell = VectorResources.CreatePanel("PlanInpWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var inpWell = VectorResources.CreatePanel("PlanInpWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(inpWell.rectTransform, 0f, 28f, 416f, 48f);
 
             string[] clsNames = { "PLANE", "STARSHIP", "CAPSULE" };
@@ -410,46 +437,46 @@ namespace VectorHUD.Widgets
 
             VectorResources.CreateButton("PassPrev", inpWell.transform, "<", 8.5f, () => CycleForcedPass(-1), out var ppBg, out _);
             VectorResources.SetTopLeft(ppBg.rectTransform, 302f, 4f, 17f, 18f);
-            var passBox = VectorResources.CreatePanel("PassBox", inpWell.transform, VectorResources.Surface1, VectorResources.Line, 1f);
+            var passBox = VectorResources.CreatePanel("PassBox", inpWell.transform, VectorResources.Surface1, Color.clear, 0f);
             VectorResources.SetTopLeft(passBox.rectTransform, 321f, 4f, 70f, 18f);
             _passLbl = VectorResources.CreateText("PassL", passBox.transform, "PASS AUTO", 6.9f, VectorResources.Accent, TextAlignmentOptions.Center, FontStyles.Bold);
             VectorResources.Stretch(_passLbl.rectTransform, 2f, 0f, 2f, 0f);
             VectorResources.CreateButton("PassNext", inpWell.transform, ">", 8.5f, () => CycleForcedPass(+1), out var pnBg, out _);
             VectorResources.SetTopLeft(pnBg.rectTransform, 393f, 4f, 17f, 18f);
 
-            // Bottom input sub-row (y=25..44): dV, AoA, MAXG, ORB (max pass scan), TAEM, RK4
-            _inpBudgetDv = BuildCompactInput(inpWell.transform, "ΔV", 6f, 25f, 16f, 44f, "120", v =>
+            // Bottom input sub-row (y=25..44): dV, MAX/MIN AoA, MAXG, ORB (max pass scan), TAEM, RK4
+            _inpBudgetDv = BuildCompactInput(inpWell.transform, "ΔV", 5f, 25f, 15f, 41f, "120", v =>
             {
                 _cfg.ReentryBudgetDv = Mathf.Clamp(v, 5f, 4000f);
             });
             var dvU = VectorResources.CreateText("DvU", inpWell.transform, "m/s", 6.4f, VectorResources.FgMuted, TextAlignmentOptions.Left);
-            VectorResources.SetTopLeft(dvU.rectTransform, 68f, 28f, 20f, 14f);
+            VectorResources.SetTopLeft(dvU.rectTransform, 62f, 28f, 18f, 14f);
 
-            _inpMaxAoA = BuildCompactInput(inpWell.transform, "AoA", 91f, 25f, 22f, 34f, "40", v =>
+            _inpMaxAoA = BuildCompactInput(inpWell.transform, "MAX AoA", 83f, 25f, 39f, 31f, "40", v =>
             {
                 _cfg.ReentryMaxAoADeg = Mathf.Clamp(v, 4f, 85f);
                 _cfg.ReentryUseAutoAoA = true;
-            });
+            }, out _aoaInputLbl, 6.4f);
             var aU = VectorResources.CreateText("AoAU", inpWell.transform, "°", 7.0f, VectorResources.FgMuted, TextAlignmentOptions.Left);
-            VectorResources.SetTopLeft(aU.rectTransform, 148f, 27f, 8f, 14f);
+            VectorResources.SetTopLeft(aU.rectTransform, 154f, 27f, 7f, 14f);
 
-            _inpMaxG = BuildCompactInput(inpWell.transform, "MAXG", 159f, 25f, 28f, 32f, "4.5", v =>
+            _inpMaxG = BuildCompactInput(inpWell.transform, "MAXG", 164f, 25f, 27f, 31f, "4.5", v =>
             {
                 _cfg.ReentryMaxG = Mathf.Clamp(v, 1.8f, 15f);
             });
 
-            _inpMaxOrbits = BuildCompactInput(inpWell.transform, "ORB", 224f, 25f, 22f, 28f, "12", v =>
+            _inpMaxOrbits = BuildCompactInput(inpWell.transform, "ORB", 226f, 25f, 21f, 28f, "12", v =>
             {
                 _cfg.ReentryMaxOrbitsScan = Mathf.Clamp(Mathf.RoundToInt(v), 1, 64);
                 _cfg.ReentryForcedPass = -1; // Editing ORB restores PASS AUTO so new orbit window actually scans!
             });
 
-            _inpTaemKm = BuildCompactInput(inpWell.transform, "TAEM", 279f, 25f, 28f, 38f, "AUTO", v =>
+            _inpTaemKm = BuildCompactInput(inpWell.transform, "TAEM", 279f, 25f, 27f, 38f, "AUTO", v =>
             {
                 _cfg.ReentryTaemDistKm = Mathf.Clamp(v, 0f, 250f);
             });
             var tU = VectorResources.CreateText("TaemU", inpWell.transform, "km", 6.4f, VectorResources.FgMuted, TextAlignmentOptions.Left);
-            VectorResources.SetTopLeft(tU.rectTransform, 347f, 28f, 16f, 14f);
+            VectorResources.SetTopLeft(tU.rectTransform, 346f, 28f, 16f, 14f);
 
             VectorResources.CreateButton("FCompBtn", inpWell.transform, "RK4", 6.8f, () =>
             {
@@ -477,10 +504,10 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(opBg.rectTransform, 356f, 80f, 60f, 22f);
 
             // Row 4 (y=106..216): Mission Go/No-Go Summary Card (416 x 110)
-            var sumWell = VectorResources.CreatePanel("PlanSummary", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var sumWell = VectorResources.CreatePanel("PlanSummary", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(sumWell.rectTransform, 0f, 106f, 416f, 110f);
 
-            _planStatusBg = VectorResources.CreatePanel("PStatBg", sumWell.transform, VectorResources.Surface1, VectorResources.Line, 1f);
+            _planStatusBg = VectorResources.CreatePanel("PStatBg", sumWell.transform, VectorResources.Surface1, Color.clear, 0f);
             VectorResources.SetTopLeft(_planStatusBg.rectTransform, 6f, 5f, 66f, 17f);
             _planStatusLbl = VectorResources.CreateText("PStatL", _planStatusBg.transform, "READY", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold);
             VectorResources.Stretch(_planStatusLbl.rectTransform, 2f, 0f, 2f, 0f);
@@ -493,7 +520,7 @@ namespace VectorHUD.Widgets
             BuildMetricCell(sumWell.transform, "PEAK HEAT", 210f, 27f, 96f,  out _planHeatVal);
             BuildMetricCell(sumWell.transform, "MISS / CR", 310f, 27f, 100f, out _planMissVal);
 
-            var seam = VectorResources.CreatePanel("PSumSeam", sumWell.transform, VectorResources.LineSoft, Color.clear, 0f);
+            var seam = VectorResources.CreatePanel("PSumSeam", sumWell.transform, Color.clear, Color.clear, 0f);
             VectorResources.SetTopLeft(seam.rectTransform, 6f, 60f, 404f, 1f);
 
             var revK = VectorResources.CreateText("RevK", sumWell.transform, "REVERSALS", 6.8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
@@ -517,12 +544,12 @@ namespace VectorHUD.Widgets
             VectorResources.CreateButton("ModeSTurn", p, "FNPEG", 7.1f, () => SetReentryMode(ReentryGuidMode.BankSTurn), out _modeSTurnBg, out _modeSTurnLbl);
             VectorResources.SetTopLeft(_modeSTurnBg.rectTransform, 52f, 0f, 50f, 20f);
 
-            _guidPhaseBg = VectorResources.CreatePanel("GPhaseBg", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            _guidPhaseBg = VectorResources.CreatePanel("GPhaseBg", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(_guidPhaseBg.rectTransform, 106f, 0f, 132f, 20f);
             _guidPhaseLbl = VectorResources.CreateText("GPhaseL", _guidPhaseBg.transform, "FNPEG READY", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold, true);
             VectorResources.Stretch(_guidPhaseLbl.rectTransform, 3f, 0f, 3f, 0f);
 
-            _nextFlipBg = VectorResources.CreatePanel("NFlipBg", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            _nextFlipBg = VectorResources.CreatePanel("NFlipBg", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(_nextFlipBg.rectTransform, 242f, 0f, 78f, 20f);
             _nextFlipLbl = VectorResources.CreateText("NFlipL", _nextFlipBg.transform, "FLIP --", 7.0f, VectorResources.FgMuted, TextAlignmentOptions.Center, FontStyles.Bold, true);
             VectorResources.Stretch(_nextFlipLbl.rectTransform, 2f, 0f, 2f, 0f);
@@ -577,7 +604,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_gaugeCorrLbl.rectTransform, 40f, 24f, 133f, 10f);
 
             // Right Bottom: Live Energy Management Readout Well (178 x 70)
-            var telemWell = VectorResources.CreatePanel("EnTelemWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var telemWell = VectorResources.CreatePanel("EnTelemWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(telemWell.rectTransform, 238f, 74f, 178f, 70f);
 
             _enAoALbl  = VectorResources.CreateText("EnAoA",  telemWell.transform, "AoA -- · B --", 7.3f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold, true);
@@ -590,7 +617,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_enBiasLbl.rectTransform, 6f, 52f, 166f, 14f);
 
             // Row 3 (y=148..216, h=68): Compact 3-strip Entry / Terminal Runway / Bank Tuning Controls
-            var ctrlWell = VectorResources.CreatePanel("EnCtrlWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var ctrlWell = VectorResources.CreatePanel("EnCtrlWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(ctrlWell.rectTransform, 0f, 148f, 416f, 68f);
 
             // Sub-row 1 (y=3..21): Entry Energy & Auto-RCS-Off toggles
@@ -688,7 +715,7 @@ namespace VectorHUD.Widgets
         // ==================== TAB 2: IMP ====================
         private void BuildImpactPane(Transform p)
         {
-            var impWell = VectorResources.CreatePanel("ImpWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var impWell = VectorResources.CreatePanel("ImpWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(impWell.rectTransform, 0f, 0f, 416f, 64f);
 
             var h1 = VectorResources.CreateText("H1", impWell.transform, "PREDICTED IMPACT", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
@@ -702,7 +729,7 @@ namespace VectorHUD.Widgets
             BuildMetricCell(impWell.transform, "V-VRT",  208f, 23f, 96f, out _impVertVal);
             BuildMetricCell(impWell.transform, "V-HRZ",  308f, 23f, 100f, out _impHorizVal);
 
-            var tgtWell = VectorResources.CreatePanel("TgtWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var tgtWell = VectorResources.CreatePanel("TgtWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(tgtWell.rectTransform, 0f, 69f, 416f, 60f);
 
             var h2 = VectorResources.CreateText("H2", tgtWell.transform, "LANDING TARGET", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
@@ -715,7 +742,7 @@ namespace VectorHUD.Widgets
             BuildMetricCell(tgtWell.transform, "N / S", 142f, 22f, 130f, out _tgtNsVal);
             BuildMetricCell(tgtWell.transform, "E / W", 276f, 22f, 132f, out _tgtEwVal);
 
-            var actWell = VectorResources.CreatePanel("ActWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var actWell = VectorResources.CreatePanel("ActWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(actWell.rectTransform, 0f, 134f, 416f, 82f);
 
             VectorResources.CreateButton("BtnFixed", actWell.transform, "BODY-FIXED", 7.4f, () =>
@@ -883,7 +910,7 @@ namespace VectorHUD.Widgets
             {
                 int idx = i;
                 float y = 26f + i * 48f;
-                var row = VectorResources.CreatePanel("Band_" + i, p, VectorResources.WellBg, VectorResources.Line, 1f);
+                var row = VectorResources.CreatePanel("Band_" + i, p, VectorResources.WellBg, Color.clear, 0f);
                 VectorResources.SetTopLeft(row.rectTransform, 148f, y, 268f, 44f);
 
                 var nm = VectorResources.CreateText("BN", row.transform, bandNames[i], 7.8f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
@@ -941,7 +968,7 @@ namespace VectorHUD.Widgets
         private void BuildAdvPane(Transform p)
         {
             // Row 1 (y=0..62): Quick Target Presets + Manual Lat/Lon
-            var tgtWell = VectorResources.CreatePanel("AdvTgtWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var tgtWell = VectorResources.CreatePanel("AdvTgtWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(tgtWell.rectTransform, 0f, 0f, 416f, 62f);
 
             VectorResources.CreateButton("TImp", tgtWell.transform, "TGT IMPACT", 7.3f, () => { _trj.SetTargetImpact(); SyncFromBridge(FlightGlobals.ActiveVessel, true); }, out var b1, out _);
@@ -968,7 +995,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(smBg.rectTransform, 290f, 33f, 120f, 21f);
 
             // Row 2 (y=66..114): Solver Diagnostics
-            var diagWell = VectorResources.CreatePanel("DiagWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var diagWell = VectorResources.CreatePanel("DiagWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(diagWell.rectTransform, 0f, 66f, 416f, 48f);
 
             BuildMetricCell(diagWell.transform, "ENGINE", 8f,   8f, 96f, out _cfgEngineVal);
@@ -977,7 +1004,7 @@ namespace VectorHUD.Widgets
             BuildMetricCell(diagWell.transform, "ERR",    318f, 8f, 90f, out _cfgErrVal);
 
             // Row 3 (y=118..216): Solver Controls
-            var setWell = VectorResources.CreatePanel("SetWell", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var setWell = VectorResources.CreatePanel("SetWell", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(setWell.rectTransform, 0f, 118f, 416f, 98f);
 
             VectorResources.CreateButton("CfgCache", setWell.transform, "AERO CACHE", 7.4f, () =>
@@ -1039,9 +1066,12 @@ namespace VectorHUD.Widgets
 
         // ==================== ACTIONS & HELPERS ====================
         private TMP_InputField BuildCompactInput(Transform parent, string label, float x, float y, float lblW, float inpW, string placeholder, Action<float> onApply)
+            => BuildCompactInput(parent, label, x, y, lblW, inpW, placeholder, onApply, out _, 7.0f);
+
+        private TMP_InputField BuildCompactInput(Transform parent, string label, float x, float y, float lblW, float inpW, string placeholder, Action<float> onApply, out TextMeshProUGUI lblOut, float labelFontSize = 7.0f)
         {
-            var l = VectorResources.CreateText("PL_" + label, parent, label, 7.0f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(l.rectTransform, x, y + 3f, lblW, 14f);
+            lblOut = VectorResources.CreateText("PL_" + label, parent, label, labelFontSize, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(lblOut.rectTransform, x, y + 3f, lblW, 14f);
 
             var inp = VectorResources.CreateInputField("PI_" + label, parent, "", placeholder, 7.8f, TMP_InputField.ContentType.Standard, TextAlignmentOptions.Center);
             VectorResources.SetTopLeft(inp.GetComponent<RectTransform>(), x + lblW, y, inpW, 19f);
@@ -1101,9 +1131,9 @@ namespace VectorHUD.Widgets
                 _cfg.ReentryMaxG = 4.5f;
                 _cfg.ReentryFixedBankDeg = 48f;
             }
-            else if (cls == 1) // Starship (Belly-Flop / Flaps)
+            else if (cls == 1) // Starship (Belly-Flop / Flaps — AoA input is MIN AoA floor [MinAoA..85°])
             {
-                _cfg.ReentryMaxAoADeg = 65f;
+                _cfg.ReentryMaxAoADeg = 60f;
                 _cfg.ReentryMaxBankDeg = 55f;
                 _cfg.ReentryCorridorDeg = 6.0f;
                 _cfg.ReentryRollRateDegSec = 6.0f;
@@ -1526,6 +1556,10 @@ namespace VectorHUD.Widgets
                     _cfg.ReentryAutoFiniteComp ? VectorResources.Accent : VectorResources.Line,
                     _cfg.ReentryAutoFiniteComp ? VectorResources.Accent : VectorResources.FgMuted);
             }
+
+            string aoaTag = _cfg.ReentryVehicleClass == 1 ? "MIN AoA" : "MAX AoA";
+            if (_aoaInputLbl != null && _aoaInputLbl.text != aoaTag)
+                _aoaInputLbl.text = aoaTag;
 
             if (forceInputs)
             {
@@ -2069,6 +2103,10 @@ namespace VectorHUD.Widgets
                 _fmt.Commit(_enBiasLbl);
             }
 
+            string aoaTag = _cfg.ReentryVehicleClass == 1 ? "MIN AoA" : "MAX AoA";
+            if (_aoaInputLbl != null && _aoaInputLbl.text != aoaTag)
+                _aoaInputLbl.text = aoaTag;
+
             if (forceInputs)
             {
                 if (!_inpGsDeg.isFocused)    VectorResources.SetInputTextQuiet(_inpGsDeg,    _cfg.ReentryGlideslopeDeg.ToString("0.0", CultureInfo.InvariantCulture));
@@ -2264,12 +2302,22 @@ namespace VectorHUD.Widgets
                 {
                     // Visualize the auto-derived NASA Mach/Energy AoA schedule right on the curve!
                     bool retro = _cfg.ReentryVehicleClass == 2;
-                    float maxA = _cfg.ReentryMaxAoADeg;
-                    float bestA = _trj.HasPolar ? (float)_trj.BestLdAoADeg : Mathf.Min(maxA, 15f);
-                    float visA = i == 0 ? maxA
-                        : (i == 1 ? (_cfg.ReentryVehicleClass == 0 ? Mathf.Lerp(bestA, maxA, 0.7f) : maxA)
-                        : (i == 2 ? (_cfg.ReentryVehicleClass == 0 ? bestA : maxA)
-                        : (_cfg.ReentryVehicleClass == 2 ? 0f : (_cfg.ReentryVehicleClass == 1 ? Mathf.Min(82f, Mathf.Max(maxA, 72f)) : bestA))));
+                    float aoaCfg = _cfg.ReentryMaxAoADeg;
+                    float visA;
+                    if (_cfg.ReentryVehicleClass == 1)
+                    {
+                        // Starship MIN AoA profile: hold MinAoA hypersonic (ENTRY/HIGH), smooth ramp Mach 4->1.5 to 82 deg belly-flop (LOW/FINAL)
+                        float termA = Mathf.Clamp(Mathf.Max(aoaCfg, 82f), aoaCfg, 85f);
+                        visA = i <= 1 ? aoaCfg : (i == 2 ? Mathf.Lerp(aoaCfg, termA, 0.55f) : termA);
+                    }
+                    else
+                    {
+                        float bestA = _trj.HasPolar ? (float)_trj.BestLdAoADeg : Mathf.Min(aoaCfg, 15f);
+                        visA = i == 0 ? aoaCfg
+                            : (i == 1 ? (_cfg.ReentryVehicleClass == 0 ? Mathf.Lerp(bestA, aoaCfg, 0.7f) : aoaCfg)
+                            : (i == 2 ? (_cfg.ReentryVehicleClass == 0 ? bestA : aoaCfg)
+                            : (retro ? 0f : bestA)));
+                    }
                     _descentCurve.SetBand(i, visA, retro);
                 }
                 else

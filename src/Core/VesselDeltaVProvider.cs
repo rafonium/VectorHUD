@@ -201,6 +201,68 @@ namespace VectorHUD.Core
         }
 
         /// <summary>
+        /// Zero-GC export of active and upcoming propulsion stages in SI units (kg, kg, N, s, m/s)
+        /// for MoarConics RK4 finite-burn simulation so HUD, Staging, and Map Ghost share one
+        /// authoritative propulsion source (MJ2 -> KER -> Stock -> Analytical).
+        /// </summary>
+        public int ExportStagesForMoarConics(
+            Vessel v,
+            double[] startMassKg,
+            double[] dryMassKg,
+            double[] thrustN,
+            double[] ispVac,
+            double[] stageDv,
+            int maxStages)
+        {
+            if (v == null || v.id != _vesselId || !HasValidData || maxStages <= 0 ||
+                startMassKg == null || dryMassKg == null || thrustN == null || ispVac == null || stageDv == null)
+                return 0;
+
+            int cap = Math.Min(maxStages, Math.Min(startMassKg.Length, Math.Min(dryMassKg.Length, Math.Min(thrustN.Length, Math.Min(ispVac.Length, stageDv.Length)))));
+            int startIdx = ActiveStageIndex >= 0 ? Math.Max(ActiveStageIndex, v.currentStage) : v.currentStage;
+            startIdx = Math.Min(MaxStages - 1, Math.Max(0, startIdx));
+
+            int count = 0;
+            for (int stg = startIdx; stg >= 0 && count < cap; stg--)
+            {
+                StageDeltaVData s = _stages[stg];
+                if (!s.Valid) continue;
+
+                double dv = s.DeltaVVac > 0.1 ? s.DeltaVVac : s.DeltaVActual;
+                double thrKn = s.ThrustVac > 1e-4 ? s.ThrustVac : s.ThrustActual;
+                double m0T = s.StartMass;
+                double isp = s.IspVac;
+
+                if (dv <= 0.1 || thrKn <= 1e-4 || m0T <= 1e-5) continue;
+                if (isp <= 1.0)
+                {
+                    if (s.BurnTime > 0.05)
+                    {
+                        double estEndM = m0T * Math.Exp(-dv / (300.0 * G0));
+                        double estMdot = Math.Max(1e-9, (m0T - estEndM) / s.BurnTime);
+                        isp = thrKn / (estMdot * G0);
+                    }
+                    if (isp <= 1.0 || double.IsNaN(isp) || double.IsInfinity(isp)) continue;
+                }
+
+                double m0Kg = m0T * 1000.0;
+                double thrNewtons = thrKn * 1000.0;
+                double ve = isp * G0;
+                double mDryKg = Math.Max(1.0, m0Kg * Math.Exp(-dv / ve));
+                if (mDryKg >= m0Kg) continue;
+
+                startMassKg[count] = m0Kg;
+                dryMassKg[count] = mDryKg;
+                thrustN[count] = thrNewtons;
+                ispVac[count] = isp;
+                stageDv[count] = dv;
+                count++;
+            }
+
+            return count;
+        }
+
+        /// <summary>
         /// Refreshes the shared Delta-V snapshot on an adaptive schedule (0 B GC steady state).
         /// Safe to call from multiple widgets; executes at most once per adaptive interval.
         /// </summary>

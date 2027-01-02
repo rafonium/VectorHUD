@@ -25,7 +25,21 @@ namespace VectorHUD.Rendering
         SasTarget = 17,    // Target 4-arc lock reticle + center dot
         SasAntiTarget = 18,// Anti-Target 4-arc lock reticle + center X
         SasManeuver = 19,  // Maneuver node 3-prong ring
-        Trajectory = 20    // Parabolic reentry arc + impact dot (TRJ trigger)
+        Trajectory = 20,   // Parabolic reentry arc + impact dot (TRJ trigger)
+        StgEngine = 21,    // Rocket bell nozzle + exhaust chevron
+        StgDecoupler = 22, // Split plates with opposing separation chevrons
+        StgParachute = 23, // Canopy dome arc + converging shroud lines
+        StgFairing = 24,   // Split ogive fairing halves separating outward
+        StgClamp = 25,     // Launch stability enhancer tower + release jaw
+        StgPart = 26,      // Generic staged part diamond node
+        LockClosed = 27,   // Closed padlock (Staging Locked / Alt+L)
+        LockOpen = 28,     // Open padlock (Staging Unlocked / Armed)
+        ChevronUp = 29,    // Anti-aliased upward chevron
+        ChevronDown = 30,  // Anti-aliased downward chevron
+        DragGrip = 31,     // 2x3 tactical dot drag grip
+        ChevronLeft = 32,  // Anti-aliased leftward chevron
+        ChevronRight = 33, // Anti-aliased rightward chevron
+        AppsGrid = 34      // Crisp 2x2 tactical utility/apps grid
     }
 
     /// <summary>
@@ -37,8 +51,12 @@ namespace VectorHUD.Rendering
     public sealed class VectorRectGraphic : MaskableGraphic
     {
         public Color FillColor = VectorResources.PanelBg;
-        public Color BorderColor = VectorResources.Line;
+        public Color BorderColor = Color.clear;
         public float BorderThickness = 1f;
+
+        // Lightweight event-driven hover lift for borderless interactive buttons (0 B GC, 0 Update cost)
+        public bool HoverHighlight = false;
+        internal bool IsHovered = false;
 
         // Optional selective borders (e.g. seamless outline between core & open wing in Edit Mode)
         public bool BorderTop = true;
@@ -81,8 +99,21 @@ namespace VectorHUD.Rendering
                 return;
             }
 
-            if (FillColor.a > 0.001f)
-                AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMax, FillColor);
+            Color effFill = FillColor;
+            if (HoverHighlight && IsHovered)
+            {
+                if (effFill.a < 0.02f)
+                    effFill = new Color(VectorResources.Surface1.r, VectorResources.Surface1.g, VectorResources.Surface1.b, 0.85f);
+                else
+                    effFill = new Color(
+                        Mathf.Min(1f, effFill.r + 0.042f),
+                        Mathf.Min(1f, effFill.g + 0.050f),
+                        Mathf.Min(1f, effFill.b + 0.064f),
+                        Mathf.Min(1f, effFill.a + 0.08f));
+            }
+
+            if (effFill.a > 0.001f)
+                AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMax, effFill);
 
             if (UseProgressFill)
             {
@@ -387,6 +418,174 @@ namespace VectorHUD.Rendering
                     Vector2 imp = c + new Vector2(hw * 0.68f, -hh * 0.62f);
                     VectorAA.AddCircleFilled(vh, imp, 1.55f, 12, GlyphColor, aa);
                     VectorAA.AddLine(vh, new Vector2(c.x - hw * 0.9f, c.y - hh * 0.88f), new Vector2(c.x + hw * 0.95f, c.y - hh * 0.88f), 1.0f, new Color(GlyphColor.r, GlyphColor.g, GlyphColor.b, GlyphColor.a * 0.55f), aa);
+                    break;
+                }
+                case VectorGlyphType.StgEngine:
+                {
+                    float h = Mathf.Clamp(s * 0.72f, 3.6f, 5.8f);
+                    float w = Mathf.Clamp(h * 0.24f, 1.05f, 1.45f);
+                    // Bell nozzle trapezoid (top throat -> wide flared exit)
+                    _starScratch[0] = c + new Vector2(-h * 0.34f,  h * 0.72f);
+                    _starScratch[1] = c + new Vector2( h * 0.34f,  h * 0.72f);
+                    _starScratch[2] = c + new Vector2( h * 0.68f, -h * 0.16f);
+                    _starScratch[3] = c + new Vector2(-h * 0.68f, -h * 0.16f);
+                    VectorAA.AddPolyline(vh, _starScratch, 4, w, GlyphColor, aa, closed: true, featherEnds: false);
+                    // Exhaust flame chevron below nozzle exit
+                    Color flameCol = new Color(GlyphColor.r, GlyphColor.g, GlyphColor.b, GlyphColor.a * 0.85f);
+                    VectorAA.AddTriangleFilled(vh,
+                        c + new Vector2(-h * 0.34f, -h * 0.38f),
+                        c + new Vector2( h * 0.34f, -h * 0.38f),
+                        c + new Vector2(0f,         -h * 0.94f),
+                        flameCol, aa);
+                    break;
+                }
+                case VectorGlyphType.StgDecoupler:
+                {
+                    float h = Mathf.Clamp(s * 0.72f, 3.6f, 5.8f);
+                    float w = Mathf.Clamp(h * 0.25f, 1.1f, 1.45f);
+                    // Two split horizontal rings
+                    VectorAA.AddLine(vh, c + new Vector2(-h * 0.72f,  h * 0.22f), c + new Vector2(h * 0.72f,  h * 0.22f), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2(-h * 0.72f, -h * 0.22f), c + new Vector2(h * 0.72f, -h * 0.22f), w, GlyphColor, aa);
+                    // Outward separation triangles (up & down)
+                    VectorAA.AddTriangleFilled(vh,
+                        c + new Vector2(-h * 0.34f, h * 0.44f),
+                        c + new Vector2( h * 0.34f, h * 0.44f),
+                        c + new Vector2(0f,         h * 0.92f),
+                        GlyphColor, aa);
+                    VectorAA.AddTriangleFilled(vh,
+                        c + new Vector2(-h * 0.34f, -h * 0.44f),
+                        c + new Vector2( h * 0.34f, -h * 0.44f),
+                        c + new Vector2(0f,         -h * 0.92f),
+                        GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.StgParachute:
+                {
+                    float h = Mathf.Clamp(s * 0.72f, 3.6f, 5.8f);
+                    float w = Mathf.Clamp(h * 0.24f, 1.05f, 1.40f);
+                    Vector2 domeC = c + new Vector2(0f, h * 0.14f);
+                    float rad = h * 0.72f;
+                    // Canopy dome arc (top hemisphere)
+                    VectorAA.AddArc(vh, domeC, rad, 8f, 172f, 14, w, GlyphColor, aa);
+                    Vector2 apex = c + new Vector2(0f, -h * 0.82f);
+                    Vector2 rimL = domeC + new Vector2(-rad * 0.96f, rad * 0.10f);
+                    Vector2 rimR = domeC + new Vector2( rad * 0.96f, rad * 0.10f);
+                    // Shroud suspension lines
+                    Color cordCol = new Color(GlyphColor.r, GlyphColor.g, GlyphColor.b, GlyphColor.a * 0.82f);
+                    VectorAA.AddLine(vh, rimL, apex, w * 0.82f, cordCol, aa);
+                    VectorAA.AddLine(vh, rimR, apex, w * 0.82f, cordCol, aa);
+                    VectorAA.AddLine(vh, domeC + new Vector2(0f, rad * 0.72f), apex, w * 0.72f, cordCol, aa);
+                    break;
+                }
+                case VectorGlyphType.StgFairing:
+                {
+                    float h = Mathf.Clamp(s * 0.72f, 3.6f, 5.8f);
+                    float w = Mathf.Clamp(h * 0.24f, 1.05f, 1.40f);
+                    // Left separating ogive half
+                    _starScratch[0] = c + new Vector2(-h * 0.22f,  h * 0.82f);
+                    _starScratch[1] = c + new Vector2(-h * 0.68f,  h * 0.10f);
+                    _starScratch[2] = c + new Vector2(-h * 0.68f, -h * 0.72f);
+                    _starScratch[3] = c + new Vector2(-h * 0.26f, -h * 0.72f);
+                    VectorAA.AddPolyline(vh, _starScratch, 4, w, GlyphColor, aa, closed: false, featherEnds: true);
+                    // Right separating ogive half
+                    _starScratch[0] = c + new Vector2( h * 0.22f,  h * 0.82f);
+                    _starScratch[1] = c + new Vector2( h * 0.68f,  h * 0.10f);
+                    _starScratch[2] = c + new Vector2( h * 0.68f, -h * 0.72f);
+                    _starScratch[3] = c + new Vector2( h * 0.26f, -h * 0.72f);
+                    VectorAA.AddPolyline(vh, _starScratch, 4, w, GlyphColor, aa, closed: false, featherEnds: true);
+                    break;
+                }
+                case VectorGlyphType.StgClamp:
+                {
+                    float h = Mathf.Clamp(s * 0.72f, 3.6f, 5.8f);
+                    float w = Mathf.Clamp(h * 0.26f, 1.1f, 1.50f);
+                    // Vertical launch tower stanchion + base foot
+                    VectorAA.AddLine(vh, c + new Vector2(-h * 0.50f, -h * 0.78f), c + new Vector2(-h * 0.50f,  h * 0.74f), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2(-h * 0.82f, -h * 0.78f), c + new Vector2(-h * 0.12f, -h * 0.78f), w, GlyphColor, aa);
+                    // Horizontal arm + gripping jaw
+                    VectorAA.AddLine(vh, c + new Vector2(-h * 0.50f,  h * 0.28f), c + new Vector2( h * 0.44f,  h * 0.28f), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2( h * 0.44f,  h * 0.58f), c + new Vector2( h * 0.44f, -h * 0.04f), w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2( h * 0.44f,  h * 0.58f), c + new Vector2( h * 0.74f,  h * 0.46f), w * 0.85f, GlyphColor, aa);
+                    VectorAA.AddLine(vh, c + new Vector2( h * 0.44f, -h * 0.04f), c + new Vector2( h * 0.74f,  h * 0.08f), w * 0.85f, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.StgPart:
+                {
+                    float h = Mathf.Clamp(s * 0.66f, 3.4f, 5.2f);
+                    float w = Mathf.Clamp(h * 0.24f, 1.05f, 1.35f);
+                    _starScratch[0] = c + new Vector2(0f,  h * 0.82f);
+                    _starScratch[1] = c + new Vector2( h * 0.82f, 0f);
+                    _starScratch[2] = c + new Vector2(0f, -h * 0.82f);
+                    _starScratch[3] = c + new Vector2(-h * 0.82f, 0f);
+                    VectorAA.AddPolyline(vh, _starScratch, 4, w, GlyphColor, aa, closed: true, featherEnds: false);
+                    VectorAA.AddCircleFilled(vh, c, h * 0.22f, 10, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.LockClosed:
+                case VectorGlyphType.LockOpen:
+                {
+                    bool open = Glyph == VectorGlyphType.LockOpen;
+                    float h = Mathf.Clamp(s * 0.72f, 3.6f, 5.6f);
+                    float w = Mathf.Clamp(h * 0.25f, 1.1f, 1.45f);
+                    // Padlock body
+                    float bw = h * 0.62f;
+                    float by0 = c.y - h * 0.78f;
+                    float by1 = c.y + h * 0.06f;
+                    AddQuad(vh, c.x - bw, by0, c.x + bw, by1, GlyphColor);
+                    // Shackle arch
+                    float sr = h * 0.42f;
+                    Vector2 archC = c + new Vector2(open ? h * 0.14f : 0f, h * (open ? 0.46f : 0.36f));
+                    VectorAA.AddArc(vh, archC, sr, 0f, 180f, 12, w, GlyphColor, aa);
+                    VectorAA.AddLine(vh, archC + new Vector2(-sr, 0f), new Vector2(archC.x - sr, by1 - 0.3f), w, GlyphColor, aa);
+                    if (!open)
+                        VectorAA.AddLine(vh, archC + new Vector2(sr, 0f), new Vector2(archC.x + sr, by1 - 0.3f), w, GlyphColor, aa);
+                    break;
+                }
+                case VectorGlyphType.ChevronUp:
+                case VectorGlyphType.ChevronDown:
+                {
+                    float h = Mathf.Clamp(s * 0.56f, 2.8f, 4.6f);
+                    float w = Mathf.Clamp(h * 0.34f, 1.15f, 1.55f);
+                    float dir = Glyph == VectorGlyphType.ChevronUp ? 1f : -1f;
+                    _starScratch[0] = c + new Vector2(-h * 0.88f, -dir * h * 0.36f);
+                    _starScratch[1] = c + new Vector2(0f,          dir * h * 0.46f);
+                    _starScratch[2] = c + new Vector2( h * 0.88f, -dir * h * 0.36f);
+                    VectorAA.AddPolyline(vh, _starScratch, 3, w, GlyphColor, aa, closed: false, featherEnds: true);
+                    break;
+                }
+                case VectorGlyphType.ChevronLeft:
+                case VectorGlyphType.ChevronRight:
+                {
+                    float h = Mathf.Clamp(s * 0.56f, 2.8f, 4.6f);
+                    float w = Mathf.Clamp(h * 0.34f, 1.15f, 1.55f);
+                    float dir = Glyph == VectorGlyphType.ChevronRight ? 1f : -1f;
+                    _starScratch[0] = c + new Vector2(-dir * h * 0.36f, -h * 0.88f);
+                    _starScratch[1] = c + new Vector2( dir * h * 0.46f,  0f);
+                    _starScratch[2] = c + new Vector2(-dir * h * 0.36f,  h * 0.88f);
+                    VectorAA.AddPolyline(vh, _starScratch, 3, w, GlyphColor, aa, closed: false, featherEnds: true);
+                    break;
+                }
+                case VectorGlyphType.AppsGrid:
+                {
+                    float d = Mathf.Clamp(s * 0.36f, 1.8f, 2.7f);
+                    float q = Mathf.Clamp(s * 0.24f, 1.2f, 1.7f);
+                    AddQuad(vh, c.x - d - q, c.y + d - q, c.x - d + q, c.y + d + q, GlyphColor);
+                    AddQuad(vh, c.x + d - q, c.y + d - q, c.x + d + q, c.y + d + q, GlyphColor);
+                    AddQuad(vh, c.x - d - q, c.y - d - q, c.x - d + q, c.y - d + q, GlyphColor);
+                    AddQuad(vh, c.x + d - q, c.y - d - q, c.x + d + q, c.y - d + q, GlyphColor);
+                    break;
+                }
+                case VectorGlyphType.DragGrip:
+                {
+                    float dx = Mathf.Clamp(s * 0.28f, 1.4f, 2.0f);
+                    float dy = Mathf.Clamp(s * 0.38f, 2.0f, 2.8f);
+                    float dr = 0.72f;
+                    for (int row = -1; row <= 1; row++)
+                    {
+                        float py = c.y + row * dy;
+                        AddQuad(vh, c.x - dx - dr, py - dr, c.x - dx + dr, py + dr, GlyphColor);
+                        AddQuad(vh, c.x + dx - dr, py - dr, c.x + dx + dr, py + dr, GlyphColor);
+                    }
                     break;
                 }
             }

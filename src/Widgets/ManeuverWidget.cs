@@ -24,31 +24,43 @@ namespace VectorHUD.Widgets
 
         private readonly MechJebBridge _mj;
         private readonly MechJebManeuverBridge _mnvBridge;
-        private readonly FlightPlannerPopup _planner;
+        private readonly Action _onOpenPlanner;
+        private readonly Action _onOpenReentry;
+        private readonly Action _onOpenTargetRoute;
+        private readonly Action _onOpenExecBurn;
         private readonly TrajectoriesBridge _trj;
         private readonly MoarConicsBridge _mc;
         private readonly VesselDeltaVProvider _dv;
         private readonly ZeroAllocFormatter _fmt = new ZeroAllocFormatter(48);
 
-        // Section 1
+        private const float Sec1Width = 148f;
+        private const float Sec2Width = 174f;
+        private const float CoreHeight = 112f;
+        private const float TuneWidth = 180f;
+
+        // Section 1 (pinned to right edge — stationary with 0px shift when node appears!)
         private RectTransform _sec1Rt;
         private int _atmoMode; // 0=DYN, 1=VAC, 2=ASL
         private readonly VectorRectGraphic[] _atmoBgs = new VectorRectGraphic[3];
         private readonly TextMeshProUGUI[] _atmoLbls = new TextMeshProUGUI[3];
-        private VectorRectGraphic _plannerBg, _s1Seam;
+        private VectorRectGraphic _plannerBg;
         private TextMeshProUGUI _totKeyLbl, _stageDvLbl, _atmoTag, _totalDvLbl, _twrLbl, _stageBurnLbl;
         private VectorRectGraphic _marginBar;
 
-        // Section 2 (Auto-hides when no node)
-        private GameObject _nodeSeamObj, _nodePaneObj;
-        private VectorRectGraphic _nodeSep, _warpBg, _delBg;
+        // Section 2 (Auto-hides completely when no node; slides out leftward cleanly!)
+        private GameObject _nodePaneObj;
+        private VectorRectGraphic _warpBg, _delBg, _subLineBg;
         private TextMeshProUGUI _nodePhaseLbl, _tNodeLbl, _nodeDvLbl, _burnTimeLbl, _startInLbl, _postDvLbl, _trjErrLbl;
         private VectorRectGraphic _execBg, _tuneBg;
         private TextMeshProUGUI _execLbl, _tuneLbl;
+        private int _subLineActionKind; // 0=None, 1=Reentry, 2=TargetRoute, 3=ExecBurn
 
-        private WidgetLayoutVariant _variant = WidgetLayoutVariant.Default;
+        // Map View zero-GC micro-tags (FUEL OUT / IMPACT / PREVIEW)
+        private readonly Transform _canvasRoot;
+        private RectTransform _tagFuelRt, _tagImpRt, _tagPrevRt;
+        private GameObject _tagFuelGo, _tagImpGo, _tagPrevGo;
 
-        // Section 3 (Full Node Editor TUNE Wing — 172x118)
+        // Section 3 (Left-expand TUNE Wing — 180x112)
         private int _stepExp; // -2..3
         private int _tuneNodeIdx;
         private Slider _stepSlider;
@@ -58,7 +70,7 @@ namespace VectorHUD.Widgets
         private TextMeshProUGUI _tuneUndoLbl, _tuneRedoLbl;
         private TMP_InputField _proInp, _nmlInp, _radInp;
 
-        private bool _lastHasNode = true;
+        private bool _lastHasNode = false;
         private float _lastMarginEnd = -1f;
         private float _nextPoll;
 
@@ -66,32 +78,44 @@ namespace VectorHUD.Widgets
             Transform canvasRoot,
             MechJebBridge mj,
             MechJebManeuverBridge mnvBridge,
-            FlightPlannerPopup planner,
+            Action onOpenPlanner,
             TrajectoriesBridge trj = null,
             MoarConicsBridge mc = null,
-            VesselDeltaVProvider dv = null)
+            VesselDeltaVProvider dv = null,
+            Action onOpenReentry = null,
+            Action onOpenTargetRoute = null,
+            Action onOpenExecBurn = null)
         {
+            _canvasRoot = canvasRoot;
             _mj = mj;
             _mnvBridge = mnvBridge;
-            _planner = planner;
+            _onOpenPlanner = onOpenPlanner;
+            _onOpenReentry = onOpenReentry;
+            _onOpenTargetRoute = onOpenTargetRoute;
+            _onOpenExecBurn = onOpenExecBurn;
             _trj = trj;
             _mc = mc;
             _dv = dv;
-            Frame = WidgetFrame.Create("maneuver", canvasRoot, 303f, 118f, 172f);
+
+            Frame = WidgetFrame.Create(
+                "maneuver", canvasRoot,
+                CornerAnchor.BottomRight,
+                Sec1Width, CoreHeight,
+                WingExpandDir.Left, TuneWidth, 0f, wingAlignEnd: true);
+
             BuildSection1();
             BuildSection2();
             BuildTuneWing();
+            BuildMapMicroTags();
             SetAtmoMode(0);
-            Frame.OnWingSideChanged += ApplySideLayout;
-            Frame.OnGeometryChanged += _ => ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
-            ApplySideLayout(Frame.IsWingFlippedLeft);
+            ApplyNodePresenceLayout(false);
         }
 
         private void BuildSection1()
         {
             var sec1Go = VectorResources.CreateUIObject("Sec1Pane", Frame.ContentRect);
             _sec1Rt = sec1Go.GetComponent<RectTransform>();
-            VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 136f, 118f);
+            VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, Sec1Width, CoreHeight);
             Transform root = sec1Go.transform;
 
             string[] modes = { "DYN", "VAC", "ASL" };
@@ -99,105 +123,100 @@ namespace VectorHUD.Widgets
             {
                 int m = i;
                 VectorResources.CreateButton("Atmo_" + modes[i], root, modes[i], 7.5f, () => SetAtmoMode(m), out _atmoBgs[i], out _atmoLbls[i]);
-                VectorResources.SetTopLeft(_atmoBgs[i].rectTransform, 6f + i * 33f, 6f, 32f, 17f);
+                VectorResources.SetTopLeft(_atmoBgs[i].rectTransform, 8f + i * 34f, 6f, 33f, 18f);
             }
 
-            // Compact KSP 6-Spoke Maneuver Planner Pure-Vector Icon Trigger (Amber)
-            VectorResources.CreateButton("PlannerBtn", root, "", 11f, OpenPlanner, out _plannerBg, out var pLbl);
-            VectorResources.SetButtonStyle(_plannerBg, pLbl, VectorResources.Surface1, new Color(0.961f, 0.620f, 0.043f, 0.45f), VectorResources.Amber);
-            _plannerBg.Glyph = VectorGlyphType.ManeuverNode;
-            _plannerBg.GlyphColor = VectorResources.Amber;
-            _plannerBg.SetVerticesDirty();
-            VectorResources.SetTopLeft(_plannerBg.rectTransform, 108f, 6f, 22f, 17f);
+            // Compact KSP 6-Spoke Maneuver Planner Pure-Vector Icon Trigger (Amber) -> opens FMC:ORBIT
+            VectorResources.CreateIconButton("PlannerBtn", root, VectorGlyphType.ManeuverNode, OpenPlanner, out _plannerBg);
+            VectorResources.SetIconButtonStyle(_plannerBg, null, VectorResources.Surface1, Color.clear, VectorResources.Amber);
+            VectorResources.SetTopLeft(_plannerBg.rectTransform, 118f, 6f, 22f, 18f);
 
-            _stageDvLbl = VectorResources.CreateText("StageDv", root, "0 m/s", 13.8f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(_stageDvLbl.rectTransform, 7f, 26f, 94f, 25f);
+            _stageDvLbl = VectorResources.CreateText("StageDv", root, "0 m/s", 14.5f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(_stageDvLbl.rectTransform, 8f, 27f, 100f, 24f);
 
-            _atmoTag = VectorResources.CreateText("AtmoTag", root, "VAC", 7.8f, VectorResources.FgMuted, TextAlignmentOptions.Right);
-            VectorResources.SetTopLeft(_atmoTag.rectTransform, 98f, 30f, 32f, 18f);
+            _atmoTag = VectorResources.CreateText("AtmoTag", root, "VAC", 7.8f, VectorResources.FgMuted, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_atmoTag.rectTransform, 108f, 31f, 32f, 18f);
 
-            _marginBar = VectorResources.CreatePanel("MarginBar", root, new Color(1f, 1f, 1f, 0.14f), Color.clear, 0f);
+            _marginBar = VectorResources.CreatePanel("MarginBar", root, new Color(1f, 1f, 1f, 0.12f), Color.clear, 0f);
             _marginBar.UseProgressFill = true;
             _marginBar.ProgressColor = VectorResources.Amber;
-            VectorResources.SetTopLeft(_marginBar.rectTransform, 7f, 56f, 122f, 3f);
+            VectorResources.SetTopLeft(_marginBar.rectTransform, 8f, 55f, 132f, 3f);
 
-            _s1Seam = VectorResources.CreatePanel("S1Seam", root, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(_s1Seam.rectTransform, 7f, 67f, 122f, 1f);
+            _totKeyLbl = VectorResources.CreateText("TotK", root, "TOTAL", 7.5f, VectorResources.FgMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            VectorResources.SetTopLeft(_totKeyLbl.rectTransform, 8f, 65f, 44f, 16f);
+            _totalDvLbl = VectorResources.CreateText("TotalDv", root, "0 m/s", 9.2f, VectorResources.Fg, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+            VectorResources.SetTopLeft(_totalDvLbl.rectTransform, 52f, 65f, 88f, 16f);
 
-            _totKeyLbl = VectorResources.CreateText("TotK", root, "TOTAL", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left);
-            VectorResources.SetTopLeft(_totKeyLbl.rectTransform, 7f, 73f, 40f, 14f);
-            _totalDvLbl = VectorResources.CreateText("TotalDv", root, "0 m/s", 9.5f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(_totalDvLbl.rectTransform, 48f, 72f, 81f, 14f);
-
-            _twrLbl = VectorResources.CreateText("TwrLbl", root, "TWR 0.00", 8.5f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(_twrLbl.rectTransform, 7f, 94f, 68f, 14f);
-            _stageBurnLbl = VectorResources.CreateText("StageBurn", root, "00m00s", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Right);
-            VectorResources.SetTopLeft(_stageBurnLbl.rectTransform, 76f, 94f, 53f, 14f);
+            _twrLbl = VectorResources.CreateText("TwrLbl", root, "TWR 0.00", 8.5f, VectorResources.Fg, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            VectorResources.SetTopLeft(_twrLbl.rectTransform, 8f, 87f, 74f, 16f);
+            _stageBurnLbl = VectorResources.CreateText("StageBurn", root, "00m00s", 8.5f, VectorResources.Fg2, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+            VectorResources.SetTopLeft(_stageBurnLbl.rectTransform, 82f, 87f, 58f, 16f);
         }
 
         private void BuildSection2()
         {
             Transform root = Frame.ContentRect;
 
-            var seam = VectorResources.CreatePanel("NodeSeam", root, VectorResources.Line, Color.clear, 0f);
-            VectorResources.SetTopLeft(seam.rectTransform, 136f, 0f, 1f, 118f);
-            _nodeSeamObj = seam.gameObject;
-
             _nodePaneObj = VectorResources.CreateUIObject("NodePane", root);
-            VectorResources.SetTopLeft(_nodePaneObj.GetComponent<RectTransform>(), 137f, 0f, 166f, 118f);
+            VectorResources.SetTopLeft(_nodePaneObj.GetComponent<RectTransform>(), 0f, 0f, Sec2Width, CoreHeight);
 
-            _nodePhaseLbl = VectorResources.CreateText("NPhase", _nodePaneObj.transform, "NODE #1 · RDY", 8f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold, true);
-            VectorResources.SetTopLeft(_nodePhaseLbl.rectTransform, 7f, 7f, 88f, 13f);
-            _tNodeLbl = VectorResources.CreateText("TNode", _nodePaneObj.transform, "T-00m00s", 9f, VectorResources.Fg, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(_tNodeLbl.rectTransform, 94f, 6f, 65f, 14f);
+            _nodePhaseLbl = VectorResources.CreateText("NPhase", _nodePaneObj.transform, "NODE #1 · RDY", 7.5f, VectorResources.FgMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+            VectorResources.SetTopLeft(_nodePhaseLbl.rectTransform, 8f, 6f, 92f, 16f);
+            _tNodeLbl = VectorResources.CreateText("TNode", _nodePaneObj.transform, "T-00m00s", 8.8f, VectorResources.Fg, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+            VectorResources.SetTopLeft(_tNodeLbl.rectTransform, 98f, 6f, 68f, 16f);
 
-            _nodeDvLbl = VectorResources.CreateText("NodeDv", _nodePaneObj.transform, "0.0 m/s", 13.8f, VectorResources.Amber, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(_nodeDvLbl.rectTransform, 7f, 25f, 108f, 25f);
-            _burnTimeLbl = VectorResources.CreateText("BurnT", _nodePaneObj.transform, "0.0s", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Right);
-            VectorResources.SetTopLeft(_burnTimeLbl.rectTransform, 112f, 29f, 47f, 18f);
+            _nodeDvLbl = VectorResources.CreateText("NodeDv", _nodePaneObj.transform, "0.0 m/s", 14.2f, VectorResources.Amber, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(_nodeDvLbl.rectTransform, 8f, 25f, 112f, 24f);
+            _burnTimeLbl = VectorResources.CreateText("BurnT", _nodePaneObj.transform, "0.0s", 8.5f, VectorResources.Fg2, TextAlignmentOptions.Right, FontStyles.Bold);
+            VectorResources.SetTopLeft(_burnTimeLbl.rectTransform, 118f, 29f, 48f, 18f);
 
-            _nodeSep = VectorResources.CreatePanel("NSep", _nodePaneObj.transform, VectorResources.LineSoft, Color.clear, 0f);
-            VectorResources.SetTopLeft(_nodeSep.rectTransform, 7f, 54f, 152f, 1f);
+            _startInLbl = VectorResources.CreateText("StartIn", _nodePaneObj.transform, "IN -00m00s", 8.0f, VectorResources.Fg2, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            VectorResources.SetTopLeft(_startInLbl.rectTransform, 8f, 52f, 88f, 15f);
+            _postDvLbl = VectorResources.CreateText("PostDv", _nodePaneObj.transform, "+0", 8.4f, VectorResources.Ok, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+            VectorResources.SetTopLeft(_postDvLbl.rectTransform, 96f, 52f, 70f, 15f);
 
-            _startInLbl = VectorResources.CreateText("StartIn", _nodePaneObj.transform, "IN -00m00s", 8.2f, VectorResources.Fg2, TextAlignmentOptions.Left);
-            VectorResources.SetTopLeft(_startInLbl.rectTransform, 7f, 58f, 84f, 13f);
-            _postDvLbl = VectorResources.CreateText("PostDv", _nodePaneObj.transform, "+0", 8.6f, VectorResources.Ok, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(_postDvLbl.rectTransform, 92f, 58f, 67f, 13f);
-
-            // Context auto-hiding live deorbit landing feedback (shown ONLY when Trajectories predicts impact!)
-            _trjErrLbl = VectorResources.CreateText("TrjErr", _nodePaneObj.transform, "", 7.5f, VectorResources.Ok, TextAlignmentOptions.Left, FontStyles.Bold, true);
-            VectorResources.SetTopLeft(_trjErrLbl.rectTransform, 7f, 73f, 152f, 13f);
-            _trjErrLbl.gameObject.SetActive(false);
+            // Context auto-hiding clickable action strip (Reentry / Impact / Fuel Short / Encounter / Long Burn)
+            VectorResources.CreateButton("TrjErrBtn", _nodePaneObj.transform, "", 7.4f, OnSubLineClicked, out _subLineBg, out _trjErrLbl);
+            VectorResources.SetButtonStyle(_subLineBg, _trjErrLbl, Color.clear, Color.clear, VectorResources.Ok);
+            _trjErrLbl.alignment = TextAlignmentOptions.MidlineLeft;
+            _trjErrLbl.overflowMode = TextOverflowModes.Ellipsis;
+            VectorResources.Stretch(_trjErrLbl.rectTransform, 2f, 0f, 2f, 0f);
+            VectorResources.SetTopLeft(_subLineBg.rectTransform, 6f, 68f, 162f, 15f);
+            _subLineBg.gameObject.SetActive(false);
 
             VectorResources.CreateButton("WarpNode", _nodePaneObj.transform, "WARP", 7.5f, WarpToNextNode, out _warpBg, out _);
-            VectorResources.SetTopLeft(_warpBg.rectTransform, 7f, 90f, 42f, 20f);
+            VectorResources.SetTopLeft(_warpBg.rectTransform, 8f, 86f, 42f, 20f);
 
             VectorResources.CreateButton("ExecNode", _nodePaneObj.transform, "EXEC", 7.5f, ToggleExecNode, out _execBg, out _execLbl);
-            VectorResources.SetButtonStyle(_execBg, _execLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-            VectorResources.SetTopLeft(_execBg.rectTransform, 52f, 90f, 42f, 20f);
+            VectorResources.SetButtonStyle(_execBg, _execLbl, VectorResources.AmberFill, Color.clear, VectorResources.Amber);
+            VectorResources.SetTopLeft(_execBg.rectTransform, 53f, 86f, 42f, 20f);
 
             VectorResources.CreateButton("TuneNode", _nodePaneObj.transform, "TUNE", 7.5f, ToggleTuneWing, out _tuneBg, out _tuneLbl);
-            VectorResources.SetTopLeft(_tuneBg.rectTransform, 97f, 90f, 40f, 20f);
+            VectorResources.SetTopLeft(_tuneBg.rectTransform, 98f, 86f, 44f, 20f);
 
-            VectorResources.CreateButton("DelNode", _nodePaneObj.transform, "×", 10f, DeleteFirstNode, out _delBg, out _);
-            VectorResources.SetTopLeft(_delBg.rectTransform, 140f, 90f, 19f, 20f);
+            VectorResources.CreateButton("DelNode", _nodePaneObj.transform, "×", 10.5f, DeleteFirstNode, out _delBg, out _);
+            VectorResources.SetTopLeft(_delBg.rectTransform, 145f, 86f, 21f, 20f);
         }
 
         private void BuildTuneWing()
         {
             Transform w = Frame.WingRect;
 
-            // Row 1 (y=4..20): Step decade slider (- [===] + val) + Close ×
+            // Row 1 (y=5..21): Close × (left edge, matches left-expand) + Step decade slider (- [===] + val)
+            VectorResources.CreateButton("ClsTune", w, "×", 10.5f, () => SetTuneOpen(false), out _tuneClsBg, out var clLbl);
+            VectorResources.SetButtonStyle(_tuneClsBg, clLbl, Color.clear, Color.clear, VectorResources.FgMuted);
+            VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 6f, 5f, 16f, 16f);
+
             VectorResources.CreateButton("StDn", w, "-", 10f, () => SetStepExp(_stepExp - 1), out _tuneDnBg, out _);
-            VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 5f, 4f, 16f, 16f);
+            VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 24f, 5f, 16f, 16f);
 
             var slGo = VectorResources.CreateUIObject("StepSl", w);
-            VectorResources.SetTopLeft(slGo.GetComponent<RectTransform>(), 24f, 8f, 82f, 8f);
+            VectorResources.SetTopLeft(slGo.GetComponent<RectTransform>(), 43f, 9f, 82f, 8f);
             var tr = VectorResources.CreatePanel("T", slGo.transform, VectorResources.Surface2, Color.clear, 0f, true);
             VectorResources.Stretch(tr.rectTransform, 0f, 2f, 0f, 2f);
             var ha = VectorResources.CreateUIObject("H", slGo.transform);
             VectorResources.Stretch(ha.GetComponent<RectTransform>());
-            var hi = VectorResources.CreatePanel("Knob", ha.transform, VectorResources.Accent, VectorResources.WellBg, 1f, true);
+            var hi = VectorResources.CreatePanel("Knob", ha.transform, VectorResources.Accent, Color.clear, 0f, true);
             hi.rectTransform.sizeDelta = new Vector2(6f, 10f);
 
             _stepSlider = slGo.AddComponent<Slider>();
@@ -206,47 +225,43 @@ namespace VectorHUD.Widgets
             _stepSlider.onValueChanged.AddListener(v => SetStepExp(Mathf.RoundToInt(v)));
 
             VectorResources.CreateButton("StUp", w, "+", 10f, () => SetStepExp(_stepExp + 1), out _tuneUpBg, out _);
-            VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 109f, 4f, 16f, 16f);
+            VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 128f, 5f, 16f, 16f);
 
             _stepValLbl = VectorResources.CreateText("StVal", w, "1", 8.0f, VectorResources.Accent, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(_stepValLbl.rectTransform, 127f, 5f, 26f, 14f);
+            VectorResources.SetTopLeft(_stepValLbl.rectTransform, 146f, 6f, 28f, 14f);
 
-            VectorResources.CreateButton("ClsTune", w, "×", 10f, () => SetTuneOpen(false), out _tuneClsBg, out var clLbl);
-            VectorResources.SetButtonStyle(_tuneClsBg, clLbl, Color.clear, Color.clear, VectorResources.FgMuted);
-            VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 155f, 4f, 13f, 16f);
+            // Rows 2-4 (y=24..75): Direct PRO / NML / RAD tuning
+            _proInp = BuildTuneAxisRow(w, "PRO", VectorResources.Ok,     24f, d => NudgeNode(0, d), s => SetNodeAxis(0, s));
+            _nmlInp = BuildTuneAxisRow(w, "NML", VectorResources.Normal, 42f, d => NudgeNode(1, d), s => SetNodeAxis(1, s));
+            _radInp = BuildTuneAxisRow(w, "RAD", VectorResources.Radial, 60f, d => NudgeNode(2, d), s => SetNodeAxis(2, s));
 
-            // Rows 2-4 (y=23..78): Direct PRO / NML / RAD tuning
-            _proInp = BuildTuneAxisRow(w, "PRO", VectorResources.Ok,     23f, d => NudgeNode(0, d), s => SetNodeAxis(0, s));
-            _nmlInp = BuildTuneAxisRow(w, "NML", VectorResources.Normal, 43f, d => NudgeNode(1, d), s => SetNodeAxis(1, s));
-            _radInp = BuildTuneAxisRow(w, "RAD", VectorResources.Radial, 63f, d => NudgeNode(2, d), s => SetNodeAxis(2, s));
-
-            // Row 5 (y=83..97): Time shift (-o / -t / +t / +o) + Multi-node switcher (< #1/N >) + MRG
+            // Row 5 (y=79..93): Time shift (-o / -t / +t / +o) + Multi-node switcher + MRG
             VectorResources.CreateButton("OrbPrev", w, "-o", 7.2f, () => ShiftNodeOrbit(-1), out var opBg, out _);
-            VectorResources.SetTopLeft(opBg.rectTransform, 5f, 83f, 21f, 15f);
+            VectorResources.SetTopLeft(opBg.rectTransform, 6f, 79f, 22f, 15f);
 
             VectorResources.CreateButton("TimPrev", w, "-t", 7.2f, () => ShiftNodeSeconds(-1), out var tpBg, out _);
-            VectorResources.SetTopLeft(tpBg.rectTransform, 28f, 83f, 21f, 15f);
+            VectorResources.SetTopLeft(tpBg.rectTransform, 30f, 79f, 22f, 15f);
 
             VectorResources.CreateButton("TimNext", w, "+t", 7.2f, () => ShiftNodeSeconds(1), out var tnBg, out _);
-            VectorResources.SetTopLeft(tnBg.rectTransform, 51f, 83f, 21f, 15f);
+            VectorResources.SetTopLeft(tnBg.rectTransform, 54f, 79f, 22f, 15f);
 
             VectorResources.CreateButton("OrbNext", w, "+o", 7.2f, () => ShiftNodeOrbit(1), out var onBg, out _);
-            VectorResources.SetTopLeft(onBg.rectTransform, 74f, 83f, 21f, 15f);
+            VectorResources.SetTopLeft(onBg.rectTransform, 78f, 79f, 22f, 15f);
 
             VectorResources.CreateButton("NdPrev", w, "<", 7.4f, () => CycleTuneNode(-1), out _tunePrevBg, out _);
-            VectorResources.SetTopLeft(_tunePrevBg.rectTransform, 98f, 83f, 13f, 15f);
+            VectorResources.SetTopLeft(_tunePrevBg.rectTransform, 103f, 79f, 13f, 15f);
 
-            _tuneNodeIdxLbl = VectorResources.CreateText("NdIdx", w, "#1", 7.0f, VectorResources.Fg2, TextAlignmentOptions.Center, FontStyles.Bold);
-            VectorResources.SetTopLeft(_tuneNodeIdxLbl.rectTransform, 111f, 83f, 22f, 15f);
+            _tuneNodeIdxLbl = VectorResources.CreateText("NdIdx", w, "#1", 7.2f, VectorResources.Fg2, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.SetTopLeft(_tuneNodeIdxLbl.rectTransform, 117f, 79f, 22f, 15f);
 
             VectorResources.CreateButton("NdNext", w, ">", 7.4f, () => CycleTuneNode(1), out _tuneNextBg, out _);
-            VectorResources.SetTopLeft(_tuneNextBg.rectTransform, 133f, 83f, 13f, 15f);
+            VectorResources.SetTopLeft(_tuneNextBg.rectTransform, 140f, 79f, 13f, 15f);
 
             VectorResources.CreateButton("NdMrg", w, "M", 7.2f, MergeSelectedWithNext, out _tuneMrgBg, out var mrgLbl);
-            VectorResources.SetButtonStyle(_tuneMrgBg, mrgLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-            VectorResources.SetTopLeft(_tuneMrgBg.rectTransform, 148f, 83f, 19f, 15f);
+            VectorResources.SetButtonStyle(_tuneMrgBg, mrgLbl, VectorResources.AmberFill, Color.clear, VectorResources.Amber);
+            VectorResources.SetTopLeft(_tuneMrgBg.rectTransform, 155f, 79f, 19f, 15f);
 
-            // Row 6 (y=100..114): SNAP AP | PE | AN | DN (+ compact U/R Undo/Redo when MoarConics is active)
+            // Row 6 (y=96..109): SNAP AP | PE | AN | DN (+ U/R Undo/Redo when MoarConics active)
             string[] snaps = { "AP", "PE", "AN", "DN" };
             bool hasMc = _mc != null && _mc.IsInstalled;
             if (hasMc)
@@ -255,53 +270,53 @@ namespace VectorHUD.Widgets
                 {
                     int snapKind = i;
                     VectorResources.CreateButton("Sn_" + snaps[i], w, snaps[i], 6.8f, () => SnapSelectedNode(snapKind), out var sb, out _);
-                    VectorResources.SetTopLeft(sb.rectTransform, 5f + i * 29f, 100f, 27f, 14f);
+                    VectorResources.SetTopLeft(sb.rectTransform, 6f + i * 30f, 96f, 28f, 13f);
                 }
 
                 VectorResources.CreateButton("McUndo", w, "U", 7.0f, () =>
                 {
                     if (_mc.PerformUndo()) RefreshTuneMultiNodeControls();
                 }, out _tuneUndoBg, out _tuneUndoLbl);
-                VectorResources.SetTopLeft(_tuneUndoBg.rectTransform, 123f, 100f, 21f, 14f);
+                VectorResources.SetTopLeft(_tuneUndoBg.rectTransform, 128f, 96f, 22f, 13f);
 
                 VectorResources.CreateButton("McRedo", w, "R", 7.0f, () =>
                 {
                     if (_mc.PerformRedo()) RefreshTuneMultiNodeControls();
                 }, out _tuneRedoBg, out _tuneRedoLbl);
-                VectorResources.SetTopLeft(_tuneRedoBg.rectTransform, 146f, 100f, 21f, 14f);
+                VectorResources.SetTopLeft(_tuneRedoBg.rectTransform, 152f, 96f, 22f, 13f);
             }
             else
             {
-                var snL = VectorResources.CreateText("SnL", w, "SNAP", 6.6f, VectorResources.FgMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-                VectorResources.SetTopLeft(snL.rectTransform, 5f, 100f, 31f, 14f);
+                var snL = VectorResources.CreateText("SnL", w, "SNAP", 6.8f, VectorResources.FgMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+                VectorResources.SetTopLeft(snL.rectTransform, 6f, 96f, 32f, 13f);
 
                 for (int i = 0; i < 4; i++)
                 {
                     int snapKind = i;
                     VectorResources.CreateButton("Sn_" + snaps[i], w, snaps[i], 7.0f, () => SnapSelectedNode(snapKind), out var sb, out _);
-                    VectorResources.SetTopLeft(sb.rectTransform, 37f + i * 33f, 100f, 31f, 14f);
+                    VectorResources.SetTopLeft(sb.rectTransform, 40f + i * 34f, 96f, 32f, 13f);
                 }
             }
         }
 
         private TMP_InputField BuildTuneAxisRow(Transform parent, string tag, Color col, float y, Action<int> onNudge, Action<string> onSet)
         {
-            var l = VectorResources.CreateText("L_" + tag, parent, tag, 7.4f, col, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(l.rectTransform, 5f, y, 24f, 17f);
+            var l = VectorResources.CreateText("L_" + tag, parent, tag, 7.5f, col, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            VectorResources.SetTopLeft(l.rectTransform, 6f, y, 25f, 16f);
 
             VectorResources.CreateButton("M_" + tag, parent, "-", 10f, () => onNudge(-1), out var mBg, out _);
-            VectorResources.SetTopLeft(mBg.rectTransform, 30f, y, 18f, 17f);
+            VectorResources.SetTopLeft(mBg.rectTransform, 32f, y, 18f, 16f);
 
-            var inp = VectorResources.CreateInputField("I_" + tag, parent, "+0.0", "0", 8.2f, TMP_InputField.ContentType.DecimalNumber, TextAlignmentOptions.Center);
-            VectorResources.SetTopLeft(inp.GetComponent<RectTransform>(), 50f, y, 97f, 17f);
+            var inp = VectorResources.CreateInputField("I_" + tag, parent, "+0.0", "0", 8.4f, TMP_InputField.ContentType.DecimalNumber, TextAlignmentOptions.Center);
+            VectorResources.SetTopLeft(inp.GetComponent<RectTransform>(), 52f, y, 102f, 16f);
             inp.onEndEdit.AddListener(s => onSet(s));
 
             VectorResources.CreateButton("P_" + tag, parent, "+", 10f, () => onNudge(1), out var pBg, out _);
-            VectorResources.SetTopLeft(pBg.rectTransform, 149f, y, 18f, 17f);
+            VectorResources.SetTopLeft(pBg.rectTransform, 156f, y, 18f, 16f);
             return inp;
         }
 
-        public void OpenPlanner() => _planner?.Open();
+        public void OpenPlanner() => _onOpenPlanner?.Invoke();
 
         public void SelectTuneNode(int index)
         {
@@ -314,10 +329,7 @@ namespace VectorHUD.Widgets
         {
             _atmoMode = m;
             for (int i = 0; i < 3; i++)
-                VectorResources.SetButtonStyle(_atmoBgs[i], _atmoLbls[i],
-                    i == m ? VectorResources.Fg : VectorResources.WellBg,
-                    VectorResources.Line,
-                    i == m ? VectorResources.WellBg : VectorResources.FgMuted);
+                VectorResources.SetSegmentedStyle(_atmoBgs[i], _atmoLbls[i], i == m);
         }
 
         private void SetStepExp(int e)
@@ -337,6 +349,8 @@ namespace VectorHUD.Widgets
                 open ? VectorResources.AccentFill : VectorResources.Surface1,
                 open ? VectorResources.Accent : VectorResources.Line,
                 open ? VectorResources.Accent : VectorResources.Fg2);
+            if (_mc != null && _mc.IsInstalled)
+                _mc.ActiveGhostNodeIndex = open ? _tuneNodeIdx : 0;
             if (open) RefreshTuneMultiNodeControls();
         }
 
@@ -361,6 +375,8 @@ namespace VectorHUD.Widgets
             var nodes = FlightGlobals.ActiveVessel?.patchedConicSolver?.maneuverNodes;
             if (nodes == null || nodes.Count <= 1) return;
             _tuneNodeIdx = (_tuneNodeIdx + dir + nodes.Count) % nodes.Count;
+            if (_mc != null && _mc.IsInstalled && Frame.IsWingOpen)
+                _mc.ActiveGhostNodeIndex = _tuneNodeIdx;
             RefreshTuneMultiNodeControls();
         }
 
@@ -559,397 +575,23 @@ namespace VectorHUD.Widgets
             else _mnvBridge.ExecuteAllNodes();
         }
 
-        public void SetVariant(WidgetLayoutVariant variant)
+        private void ApplyNodePresenceLayout(bool hasNode)
         {
-            variant = VectorHudSettings.SanitizeVariant("maneuver", variant);
-            _variant = variant;
-
-            bool hasNode = GetFirstNode() != null;
             _lastHasNode = hasNode;
-            _nodeSeamObj.SetActive(hasNode);
             _nodePaneObj.SetActive(hasNode);
             if (!hasNode && Frame.IsWingOpen) SetTuneOpen(false);
 
-            GetCoreDimensions(hasNode, out float w, out float h);
-            Frame.SetCoreSize(w, h, anchorRightEdge: Frame.IsRightHalfOfScreen, anchorBottomEdge: Frame.IsBottomHalfOfScreen);
-
-            switch (_variant)
+            if (hasNode)
             {
-                case WidgetLayoutVariant.HorizontalSlim:
-                    Frame.ConfigureWing(WingDockAxis.Vertical, 172f, 118f, alignBottom: false, verticalAlignRight: true);
-                    LayoutHorizontalSlim();
-                    break;
-                case WidgetLayoutVariant.Vertical:
-                    Frame.ConfigureWing(WingDockAxis.Horizontal, 172f, 118f, alignBottom: true);
-                    LayoutVertical();
-                    break;
-                case WidgetLayoutVariant.VerticalSlim:
-                    Frame.ConfigureWing(WingDockAxis.Horizontal, 172f, 118f, alignBottom: true);
-                    LayoutVerticalSlim();
-                    break;
-                default:
-                    Frame.ConfigureWing(WingDockAxis.Horizontal, 172f, 0f, alignBottom: false);
-                    LayoutDefault();
-                    break;
-            }
-
-            ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
-        }
-
-        private void GetCoreDimensions(bool hasNode, out float w, out float h)
-        {
-            switch (_variant)
-            {
-                case WidgetLayoutVariant.HorizontalSlim:
-                    w = hasNode ? 492f : 224f;
-                    h = 58f;
-                    break;
-                case WidgetLayoutVariant.Vertical:
-                    w = 166f;
-                    h = hasNode ? 224f : 106f;
-                    break;
-                case WidgetLayoutVariant.VerticalSlim:
-                    w = 124f;
-                    h = hasNode ? 258f : 118f;
-                    break;
-                default:
-                    w = hasNode ? 303f : 136f;
-                    h = 118f;
-                    break;
-            }
-        }
-
-        private void LayoutDefault()
-        {
-            for (int i = 0; i < 3; i++)
-                VectorResources.SetTopLeft(_atmoBgs[i].rectTransform, 6f + i * 33f, 6f, 32f, 17f);
-            VectorResources.SetTopLeft(_plannerBg.rectTransform, 108f, 6f, 22f, 17f);
-
-            VectorResources.SetTopLeft(_stageDvLbl.rectTransform, 7f, 26f, 94f, 25f);
-            _stageDvLbl.fontSize = 13.8f * VectorResources.FontScale;
-            _stageDvLbl.alignment = TextAlignmentOptions.Left;
-            VectorResources.SetTopLeft(_atmoTag.rectTransform, 98f, 30f, 32f, 18f);
-            _atmoTag.fontSize = 7.8f * VectorResources.FontScale;
-
-            VectorResources.SetTopLeft(_marginBar.rectTransform, 7f, 56f, 122f, 3f);
-            _s1Seam.gameObject.SetActive(true);
-            VectorResources.SetTopLeft(_s1Seam.rectTransform, 7f, 67f, 122f, 1f);
-
-            _totKeyLbl.text = "TOTAL";
-            VectorResources.SetTopLeft(_totKeyLbl.rectTransform, 7f, 73f, 40f, 14f);
-            _totKeyLbl.fontSize = 8f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_totalDvLbl.rectTransform, 48f, 72f, 81f, 14f);
-            _totalDvLbl.fontSize = 9.5f * VectorResources.FontScale;
-            _totalDvLbl.alignment = TextAlignmentOptions.Right;
-
-            VectorResources.SetTopLeft(_twrLbl.rectTransform, 7f, 94f, 68f, 14f);
-            _twrLbl.fontSize = 8.5f * VectorResources.FontScale;
-            _twrLbl.alignment = TextAlignmentOptions.Left;
-            VectorResources.SetTopLeft(_stageBurnLbl.rectTransform, 76f, 94f, 53f, 14f);
-            _stageBurnLbl.fontSize = 8.5f * VectorResources.FontScale;
-            _stageBurnLbl.alignment = TextAlignmentOptions.Right;
-
-            LayoutNodeStandard166();
-        }
-
-        private void LayoutNodeStandard166()
-        {
-            VectorResources.SetTopLeft(_nodePhaseLbl.rectTransform, 7f, 7f, 88f, 13f);
-            _nodePhaseLbl.fontSize = 8f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_tNodeLbl.rectTransform, 94f, 6f, 65f, 14f);
-            _tNodeLbl.fontSize = 9f * VectorResources.FontScale;
-
-            VectorResources.SetTopLeft(_nodeDvLbl.rectTransform, 7f, 25f, 108f, 25f);
-            _nodeDvLbl.fontSize = 13.8f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_burnTimeLbl.rectTransform, 112f, 29f, 47f, 18f);
-            _burnTimeLbl.fontSize = 8.5f * VectorResources.FontScale;
-
-            _nodeSep.gameObject.SetActive(true);
-            VectorResources.SetTopLeft(_nodeSep.rectTransform, 7f, 54f, 152f, 1f);
-
-            VectorResources.SetTopLeft(_startInLbl.rectTransform, 7f, 58f, 84f, 13f);
-            _startInLbl.fontSize = 8.2f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_postDvLbl.rectTransform, 92f, 58f, 67f, 13f);
-            _postDvLbl.fontSize = 8.6f * VectorResources.FontScale;
-            _postDvLbl.alignment = TextAlignmentOptions.Right;
-
-            VectorResources.SetTopLeft(_trjErrLbl.rectTransform, 7f, 73f, 152f, 13f);
-            _trjErrLbl.fontSize = 7.5f * VectorResources.FontScale;
-            _trjErrLbl.alignment = TextAlignmentOptions.Left;
-
-            VectorResources.SetTopLeft(_warpBg.rectTransform, 7f, 90f, 42f, 20f);
-            VectorResources.SetTopLeft(_execBg.rectTransform, 52f, 90f, 42f, 20f);
-            VectorResources.SetTopLeft(_tuneBg.rectTransform, 97f, 90f, 40f, 20f);
-            VectorResources.SetTopLeft(_delBg.rectTransform, 140f, 90f, 19f, 20f);
-        }
-
-        private void LayoutHorizontalSlim()
-        {
-            // Section 1: 224 x 58
-            for (int i = 0; i < 3; i++)
-                VectorResources.SetTopLeft(_atmoBgs[i].rectTransform, 5f + i * 29f, 5f, 28f, 16f);
-            VectorResources.SetTopLeft(_plannerBg.rectTransform, 94f, 5f, 20f, 16f);
-
-            VectorResources.SetTopLeft(_stageDvLbl.rectTransform, 116f, 4f, 78f, 18f);
-            _stageDvLbl.fontSize = 11.2f * VectorResources.FontScale;
-            _stageDvLbl.alignment = TextAlignmentOptions.Right;
-            VectorResources.SetTopLeft(_atmoTag.rectTransform, 195f, 5f, 24f, 16f);
-            _atmoTag.fontSize = 7.2f * VectorResources.FontScale;
-
-            VectorResources.SetTopLeft(_marginBar.rectTransform, 5f, 26f, 214f, 3f);
-            _s1Seam.gameObject.SetActive(false);
-
-            _totKeyLbl.text = "TOT";
-            VectorResources.SetTopLeft(_totKeyLbl.rectTransform, 5f, 35f, 24f, 16f);
-            _totKeyLbl.fontSize = 7.2f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_totalDvLbl.rectTransform, 29f, 35f, 68f, 16f);
-            _totalDvLbl.fontSize = 8.4f * VectorResources.FontScale;
-            _totalDvLbl.alignment = TextAlignmentOptions.Left;
-
-            VectorResources.SetTopLeft(_twrLbl.rectTransform, 99f, 35f, 62f, 16f);
-            _twrLbl.fontSize = 8.0f * VectorResources.FontScale;
-            _twrLbl.alignment = TextAlignmentOptions.Center;
-            VectorResources.SetTopLeft(_stageBurnLbl.rectTransform, 163f, 35f, 56f, 16f);
-            _stageBurnLbl.fontSize = 8.0f * VectorResources.FontScale;
-            _stageBurnLbl.alignment = TextAlignmentOptions.Right;
-
-            // Section 2: 267 x 58 (left 178px telemetry, right 2x2 buttons)
-            VectorResources.SetTopLeft(_nodePhaseLbl.rectTransform, 7f, 4f, 78f, 13f);
-            _nodePhaseLbl.fontSize = 7.4f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_tNodeLbl.rectTransform, 86f, 4f, 92f, 13f);
-            _tNodeLbl.fontSize = 8.2f * VectorResources.FontScale;
-
-            VectorResources.SetTopLeft(_nodeDvLbl.rectTransform, 7f, 19f, 84f, 18f);
-            _nodeDvLbl.fontSize = 11.2f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_burnTimeLbl.rectTransform, 92f, 20f, 38f, 16f);
-            _burnTimeLbl.fontSize = 7.8f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_postDvLbl.rectTransform, 131f, 20f, 47f, 16f);
-            _postDvLbl.fontSize = 7.8f * VectorResources.FontScale;
-            _postDvLbl.alignment = TextAlignmentOptions.Right;
-
-            _nodeSep.gameObject.SetActive(false);
-
-            VectorResources.SetTopLeft(_startInLbl.rectTransform, 7f, 40f, 82f, 13f);
-            _startInLbl.fontSize = 7.6f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_trjErrLbl.rectTransform, 90f, 40f, 88f, 13f);
-            _trjErrLbl.fontSize = 7.2f * VectorResources.FontScale;
-            _trjErrLbl.alignment = TextAlignmentOptions.Right;
-
-            VectorResources.SetTopLeft(_warpBg.rectTransform, 184f, 6f, 37f, 21f);
-            VectorResources.SetTopLeft(_execBg.rectTransform, 223f, 6f, 37f, 21f);
-            VectorResources.SetTopLeft(_tuneBg.rectTransform, 184f, 31f, 52f, 21f);
-            VectorResources.SetTopLeft(_delBg.rectTransform, 238f, 31f, 22f, 21f);
-        }
-
-        private void LayoutVertical()
-        {
-            // Section 1: 166 x 106
-            for (int i = 0; i < 3; i++)
-                VectorResources.SetTopLeft(_atmoBgs[i].rectTransform, 6f + i * 40f, 6f, 38f, 17f);
-            VectorResources.SetTopLeft(_plannerBg.rectTransform, 136f, 6f, 24f, 17f);
-
-            VectorResources.SetTopLeft(_stageDvLbl.rectTransform, 7f, 26f, 118f, 24f);
-            _stageDvLbl.fontSize = 13.8f * VectorResources.FontScale;
-            _stageDvLbl.alignment = TextAlignmentOptions.Left;
-            VectorResources.SetTopLeft(_atmoTag.rectTransform, 126f, 30f, 33f, 18f);
-            _atmoTag.fontSize = 7.8f * VectorResources.FontScale;
-
-            VectorResources.SetTopLeft(_marginBar.rectTransform, 7f, 53f, 152f, 3f);
-            _s1Seam.gameObject.SetActive(true);
-            VectorResources.SetTopLeft(_s1Seam.rectTransform, 7f, 62f, 152f, 1f);
-
-            _totKeyLbl.text = "TOTAL";
-            VectorResources.SetTopLeft(_totKeyLbl.rectTransform, 7f, 67f, 46f, 14f);
-            _totKeyLbl.fontSize = 8f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_totalDvLbl.rectTransform, 56f, 67f, 103f, 14f);
-            _totalDvLbl.fontSize = 9.5f * VectorResources.FontScale;
-            _totalDvLbl.alignment = TextAlignmentOptions.Right;
-
-            VectorResources.SetTopLeft(_twrLbl.rectTransform, 7f, 86f, 78f, 14f);
-            _twrLbl.fontSize = 8.5f * VectorResources.FontScale;
-            _twrLbl.alignment = TextAlignmentOptions.Left;
-            VectorResources.SetTopLeft(_stageBurnLbl.rectTransform, 88f, 86f, 71f, 14f);
-            _stageBurnLbl.fontSize = 8.5f * VectorResources.FontScale;
-            _stageBurnLbl.alignment = TextAlignmentOptions.Right;
-
-            // Section 2: exact 166 x 117 layout below Section 1
-            LayoutNodeStandard166();
-        }
-
-        private void LayoutVerticalSlim()
-        {
-            // Section 1: 124 x 118
-            for (int i = 0; i < 3; i++)
-                VectorResources.SetTopLeft(_atmoBgs[i].rectTransform, 5f + i * 29f, 5f, 28f, 16f);
-            VectorResources.SetTopLeft(_plannerBg.rectTransform, 97f, 5f, 22f, 16f);
-
-            VectorResources.SetTopLeft(_stageDvLbl.rectTransform, 6f, 24f, 86f, 22f);
-            _stageDvLbl.fontSize = 12.2f * VectorResources.FontScale;
-            _stageDvLbl.alignment = TextAlignmentOptions.Left;
-            VectorResources.SetTopLeft(_atmoTag.rectTransform, 92f, 27f, 26f, 16f);
-            _atmoTag.fontSize = 7.4f * VectorResources.FontScale;
-
-            VectorResources.SetTopLeft(_marginBar.rectTransform, 6f, 48f, 112f, 3f);
-            _s1Seam.gameObject.SetActive(true);
-            VectorResources.SetTopLeft(_s1Seam.rectTransform, 6f, 56f, 112f, 1f);
-
-            _totKeyLbl.text = "TOT";
-            VectorResources.SetTopLeft(_totKeyLbl.rectTransform, 6f, 61f, 28f, 14f);
-            _totKeyLbl.fontSize = 7.6f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_totalDvLbl.rectTransform, 34f, 61f, 84f, 14f);
-            _totalDvLbl.fontSize = 8.8f * VectorResources.FontScale;
-            _totalDvLbl.alignment = TextAlignmentOptions.Right;
-
-            VectorResources.SetTopLeft(_twrLbl.rectTransform, 6f, 79f, 112f, 14f);
-            _twrLbl.fontSize = 8.2f * VectorResources.FontScale;
-            _twrLbl.alignment = TextAlignmentOptions.Left;
-            VectorResources.SetTopLeft(_stageBurnLbl.rectTransform, 6f, 97f, 112f, 14f);
-            _stageBurnLbl.fontSize = 8.2f * VectorResources.FontScale;
-            _stageBurnLbl.alignment = TextAlignmentOptions.Left;
-
-            // Section 2: 124 x 139 below Section 1
-            VectorResources.SetTopLeft(_nodePhaseLbl.rectTransform, 6f, 4f, 56f, 13f);
-            _nodePhaseLbl.fontSize = 7.2f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_tNodeLbl.rectTransform, 62f, 4f, 56f, 13f);
-            _tNodeLbl.fontSize = 7.8f * VectorResources.FontScale;
-
-            VectorResources.SetTopLeft(_nodeDvLbl.rectTransform, 6f, 19f, 80f, 20f);
-            _nodeDvLbl.fontSize = 11.6f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_burnTimeLbl.rectTransform, 86f, 22f, 32f, 16f);
-            _burnTimeLbl.fontSize = 7.6f * VectorResources.FontScale;
-
-            _nodeSep.gameObject.SetActive(true);
-            VectorResources.SetTopLeft(_nodeSep.rectTransform, 6f, 42f, 112f, 1f);
-
-            VectorResources.SetTopLeft(_startInLbl.rectTransform, 6f, 46f, 112f, 13f);
-            _startInLbl.fontSize = 7.8f * VectorResources.FontScale;
-            VectorResources.SetTopLeft(_postDvLbl.rectTransform, 6f, 61f, 112f, 13f);
-            _postDvLbl.fontSize = 8.0f * VectorResources.FontScale;
-            _postDvLbl.alignment = TextAlignmentOptions.Left;
-
-            VectorResources.SetTopLeft(_trjErrLbl.rectTransform, 6f, 75f, 112f, 12f);
-            _trjErrLbl.fontSize = 7.0f * VectorResources.FontScale;
-            _trjErrLbl.alignment = TextAlignmentOptions.Left;
-
-            VectorResources.SetTopLeft(_warpBg.rectTransform, 6f, 91f, 54f, 19f);
-            VectorResources.SetTopLeft(_execBg.rectTransform, 64f, 91f, 54f, 19f);
-            VectorResources.SetTopLeft(_tuneBg.rectTransform, 6f, 113f, 82f, 19f);
-            VectorResources.SetTopLeft(_delBg.rectTransform, 92f, 113f, 26f, 19f);
-        }
-
-        private void ApplySideLayout(bool flipped)
-        {
-            var nodeRt = _nodePaneObj.GetComponent<RectTransform>();
-            var seamRt = _nodeSeamObj.GetComponent<RectTransform>();
-            var slRt = _stepSlider.GetComponent<RectTransform>();
-            bool horizLeft = Frame.WingAxis == WingDockAxis.Horizontal && Frame.IsWingFlippedLeft;
-            bool growLeft = Frame.IsRightHalfOfScreen || horizLeft;
-            bool growUp = Frame.IsBottomHalfOfScreen;
-
-            if (_variant == WidgetLayoutVariant.HorizontalSlim)
-            {
-                if (growLeft)
-                {
-                    if (_lastHasNode)
-                    {
-                        VectorResources.SetTopLeft(nodeRt, 0f, 0f, 267f, 58f);
-                        VectorResources.SetTopLeft(seamRt, 267f, 0f, 1f, 58f);
-                        VectorResources.SetTopLeft(_sec1Rt, 268f, 0f, 224f, 58f);
-                    }
-                    else
-                    {
-                        VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 224f, 58f);
-                    }
-                }
-                else
-                {
-                    VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 224f, 58f);
-                    VectorResources.SetTopLeft(seamRt, 224f, 0f, 1f, 58f);
-                    VectorResources.SetTopLeft(nodeRt, 225f, 0f, 267f, 58f);
-                }
-            }
-            else if (_variant == WidgetLayoutVariant.Vertical)
-            {
-                if (growUp)
-                {
-                    if (_lastHasNode)
-                    {
-                        VectorResources.SetTopLeft(nodeRt, 0f, 0f, 166f, 117f);
-                        VectorResources.SetTopLeft(seamRt, 0f, 117f, 166f, 1f);
-                        VectorResources.SetTopLeft(_sec1Rt, 0f, 118f, 166f, 106f);
-                    }
-                    else
-                    {
-                        VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 166f, 106f);
-                    }
-                }
-                else
-                {
-                    VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 166f, 106f);
-                    VectorResources.SetTopLeft(seamRt, 0f, 106f, 166f, 1f);
-                    VectorResources.SetTopLeft(nodeRt, 0f, 107f, 166f, 117f);
-                }
-            }
-            else if (_variant == WidgetLayoutVariant.VerticalSlim)
-            {
-                if (growUp)
-                {
-                    if (_lastHasNode)
-                    {
-                        VectorResources.SetTopLeft(nodeRt, 0f, 0f, 124f, 139f);
-                        VectorResources.SetTopLeft(seamRt, 0f, 139f, 124f, 1f);
-                        VectorResources.SetTopLeft(_sec1Rt, 0f, 140f, 124f, 118f);
-                    }
-                    else
-                    {
-                        VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 124f, 118f);
-                    }
-                }
-                else
-                {
-                    VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 124f, 118f);
-                    VectorResources.SetTopLeft(seamRt, 0f, 118f, 124f, 1f);
-                    VectorResources.SetTopLeft(nodeRt, 0f, 119f, 124f, 139f);
-                }
+                // Section 2 slides out leftward; Section 1 stays pinned to the right edge (0px cursor drift!)
+                Frame.SetCoreSize(Sec2Width + Sec1Width, CoreHeight);
+                VectorResources.SetTopLeft(_nodePaneObj.GetComponent<RectTransform>(), 0f, 0f, Sec2Width, CoreHeight);
+                VectorResources.SetTopLeft(_sec1Rt, Sec2Width, 0f, Sec1Width, CoreHeight);
             }
             else
             {
-                if (growLeft)
-                {
-                    if (_lastHasNode)
-                    {
-                        VectorResources.SetTopLeft(nodeRt, 0f, 0f, 166f, 118f);
-                        VectorResources.SetTopLeft(seamRt, 166f, 0f, 1f, 118f);
-                        VectorResources.SetTopLeft(_sec1Rt, 167f, 0f, 136f, 118f);
-                    }
-                    else
-                    {
-                        VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 136f, 118f);
-                    }
-                }
-                else
-                {
-                    VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, 136f, 118f);
-                    VectorResources.SetTopLeft(seamRt, 136f, 0f, 1f, 118f);
-                    VectorResources.SetTopLeft(nodeRt, 137f, 0f, 166f, 118f);
-                }
-            }
-
-            if (horizLeft)
-            {
-                VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 4f, 4f, 13f, 16f);
-                VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 19f, 4f, 16f, 16f);
-                VectorResources.SetTopLeft(slRt, 38f, 8f, 80f, 8f);
-                VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 121f, 4f, 16f, 16f);
-                VectorResources.SetTopLeft(_stepValLbl.rectTransform, 139f, 5f, 28f, 14f);
-            }
-            else
-            {
-                VectorResources.SetTopLeft(_tuneDnBg.rectTransform, 5f, 4f, 16f, 16f);
-                VectorResources.SetTopLeft(slRt, 24f, 8f, 82f, 8f);
-                VectorResources.SetTopLeft(_tuneUpBg.rectTransform, 109f, 4f, 16f, 16f);
-                VectorResources.SetTopLeft(_stepValLbl.rectTransform, 127f, 5f, 26f, 14f);
-                VectorResources.SetTopLeft(_tuneClsBg.rectTransform, 155f, 4f, 13f, 16f);
+                Frame.SetCoreSize(Sec1Width, CoreHeight);
+                VectorResources.SetTopLeft(_sec1Rt, 0f, 0f, Sec1Width, CoreHeight);
             }
         }
 
@@ -959,6 +601,81 @@ namespace VectorHUD.Widgets
             if (n == null) return;
             _mc?.RecordUndoBeforeEdit(0);
             n.RemoveSelf();
+        }
+
+        private void BuildMapMicroTags()
+        {
+            if (_canvasRoot == null || _mc == null || !_mc.IsInstalled) return;
+            _tagFuelGo = CreateMapTag("MapTag_FuelOut", "FUEL OUT", VectorResources.AmberFill, VectorResources.Amber, 54f, out _tagFuelRt);
+            _tagImpGo  = CreateMapTag("MapTag_Impact",  "IMPACT",   VectorResources.DangerFill, VectorResources.Danger, 44f, out _tagImpRt);
+            _tagPrevGo = CreateMapTag("MapTag_Preview", "PREVIEW",  VectorResources.OkFill, VectorResources.Ok, 48f, out _tagPrevRt);
+        }
+
+        private GameObject CreateMapTag(string name, string text, Color fill, Color txtCol, float width, out RectTransform rt)
+        {
+            var bg = VectorResources.CreatePanel(name, _canvasRoot, fill, Color.clear, 0f, raycast: false);
+            rt = bg.rectTransform;
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.zero;
+            rt.pivot = new Vector2(0f, 0f);
+            rt.sizeDelta = new Vector2(width, 14f);
+            var lbl = VectorResources.CreateText("L", bg.transform, text, 6.8f, txtCol, TextAlignmentOptions.Center, FontStyles.Bold);
+            VectorResources.Stretch(lbl.rectTransform);
+            bg.gameObject.SetActive(false);
+            return bg.gameObject;
+        }
+
+        private void OnSubLineClicked()
+        {
+            if (_subLineActionKind == 1) _onOpenReentry?.Invoke();
+            else if (_subLineActionKind == 2) _onOpenTargetRoute?.Invoke();
+            else if (_subLineActionKind == 3) _onOpenExecBurn?.Invoke();
+        }
+
+        public void UpdateMapMicroTagsEveryFrame()
+        {
+            if (_tagFuelGo == null) return;
+            if (!MapView.MapIsEnabled || _mc == null || !_mc.IsInstalled)
+            {
+                if (_tagFuelGo.activeSelf) _tagFuelGo.SetActive(false);
+                if (_tagImpGo.activeSelf) _tagImpGo.SetActive(false);
+                if (_tagPrevGo.activeSelf) _tagPrevGo.SetActive(false);
+                return;
+            }
+
+            Camera cam = PlanetariumCamera.Camera;
+            if (cam == null || !_mc.TryGetMapMarkers(out MoarMapMarkers m))
+            {
+                if (_tagFuelGo.activeSelf) _tagFuelGo.SetActive(false);
+                if (_tagImpGo.activeSelf) _tagImpGo.SetActive(false);
+                if (_tagPrevGo.activeSelf) _tagPrevGo.SetActive(false);
+                return;
+            }
+
+            PositionMapTag(cam, _tagFuelGo, _tagFuelRt, m.HasBurnout, m.BurnoutWorldPos, 10f, 8f);
+            PositionMapTag(cam, _tagImpGo, _tagImpRt, m.HasImpact, m.ImpactWorldPos, 10f, -18f);
+            PositionMapTag(cam, _tagPrevGo, _tagPrevRt, m.HasPreview, m.PreviewTipWorldPos, 8f, 8f);
+        }
+
+        private static void PositionMapTag(Camera cam, GameObject go, RectTransform rt, bool show, Vector3d worldPos, float ox, float oy)
+        {
+            if (!show)
+            {
+                if (go.activeSelf) go.SetActive(false);
+                return;
+            }
+
+            Vector3 scaled = ScaledSpace.LocalToScaledSpace(worldPos);
+            Vector3 sp = cam.WorldToScreenPoint(scaled);
+            bool inView = sp.z > 0.05f && sp.x >= 0f && sp.x <= Screen.width && sp.y >= 0f && sp.y <= Screen.height;
+            if (!inView)
+            {
+                if (go.activeSelf) go.SetActive(false);
+                return;
+            }
+
+            if (!go.activeSelf) go.SetActive(true);
+            rt.anchoredPosition = new Vector2(Mathf.Round(sp.x + ox), Mathf.Round(sp.y + oy));
         }
 
         public void UpdateFrame(Vessel v)
@@ -1015,19 +732,7 @@ namespace VectorHUD.Widgets
             ManeuverNode node = GetFirstNode();
             bool hasNode = node != null;
             if (hasNode != _lastHasNode)
-            {
-                _lastHasNode = hasNode;
-                _nodeSeamObj.SetActive(hasNode);
-                _nodePaneObj.SetActive(hasNode);
-                if (!hasNode) SetTuneOpen(false);
-                GetCoreDimensions(hasNode, out float cw, out float ch);
-                bool anchorRight = (_variant == WidgetLayoutVariant.Default || _variant == WidgetLayoutVariant.HorizontalSlim)
-                    && (Frame.IsRightHalfOfScreen || Frame.IsWingFlippedLeft);
-                bool anchorBottom = (_variant == WidgetLayoutVariant.Vertical || _variant == WidgetLayoutVariant.VerticalSlim)
-                    && Frame.IsBottomHalfOfScreen;
-                Frame.SetCoreSize(cw, ch, anchorRightEdge: anchorRight, anchorBottomEdge: anchorBottom);
-                ApplySideLayout(_variant == WidgetLayoutVariant.HorizontalSlim ? Frame.IsWingFlippedUp : Frame.IsWingFlippedLeft);
-            }
+                ApplyNodePresenceLayout(hasNode);
 
             double reqDv = hasNode ? node.GetBurnVector(v.orbit).magnitude : 0.0;
             float marginEnd = stageDv > 1.0 ? Mathf.Clamp01((float)(reqDv / stageDv)) : 0f;
@@ -1038,7 +743,11 @@ namespace VectorHUD.Widgets
                 _marginBar.SetVerticesDirty();
             }
 
-            if (!hasNode) return;
+            if (!hasNode)
+            {
+                _mc?.PollNode0(v);
+                return;
+            }
 
             int nodeCnt = v.patchedConicSolver.maneuverNodes.Count;
             double tToNode = node.UT - Planetarium.GetUniversalTime();
@@ -1055,7 +764,7 @@ namespace VectorHUD.Widgets
             double mcBurnSec = 0.0;
             if (_mc != null && _mc.IsInstalled)
             {
-                _mc.PollNode0(v, includeFiniteBurn: false);
+                _mc.PollNode0(v, includeFiniteBurn: true);
                 if (_mc.TryGetBestBurnTiming(out double totB, out double preB))
                 {
                     hasMcTiming = true;
@@ -1088,10 +797,15 @@ namespace VectorHUD.Widgets
                 _fmt.Clear(); _fmt.Append('+'); _fmt.AppendFixed(rem, 0, true); _fmt.Commit(_postDvLbl);
                 _postDvLbl.color = VectorResources.Ok;
             }
+            else if (totalDv >= reqDv)
+            {
+                _fmt.Clear(); _fmt.Append("STG "); _fmt.AppendFixed(totalDv - reqDv, 0, true); _fmt.Commit(_postDvLbl);
+                _postDvLbl.color = VectorResources.Amber;
+            }
             else
             {
-                _fmt.Clear(); _fmt.Append("STG "); _fmt.AppendFixed(Math.Max(0.0, totalDv - reqDv), 0, true); _fmt.Commit(_postDvLbl);
-                _postDvLbl.color = VectorResources.Amber;
+                _fmt.Clear(); _fmt.Append('-'); _fmt.AppendFixed(reqDv - totalDv, 0, true); _fmt.Commit(_postDvLbl);
+                _postDvLbl.color = VectorResources.Danger;
             }
 
             bool burning = _mj.IsNodeExecuting();
@@ -1111,15 +825,22 @@ namespace VectorHUD.Widgets
             }
 
             bool showTrj = _trj != null && _trj.IsInstalled && _trj.HasImpact && (_trj.HasTarget || _trj.IsAtmoImpact);
-            bool showMcLine = !showTrj && _mc != null && _mc.IsInstalled &&
-                ((_mc.Finite0.Valid && (_mc.Finite0.ImpactWarning || _mc.Finite0.GravLossDv >= 5.0)) ||
-                 (_mc.Arrival0.Valid && _mc.Arrival0.HasEncounter));
+            bool mcValid = _mc != null && _mc.IsInstalled;
+            bool mcImpact = mcValid && _mc.Finite0.Valid && _mc.Finite0.ImpactWarning;
+            bool mcFuelShort = mcValid && _mc.Finite0.Valid && !_mc.Finite0.FuelSufficient;
+            bool mcEnc = mcValid && _mc.Arrival0.Valid && _mc.Arrival0.HasEncounter;
+            bool mcLongBurn = mcValid && _mc.Finite0.Valid &&
+                              (_mc.Finite0.TotalBurnSec >= 180.0 || _mc.Finite0.GravLossDv >= 15.0 || _mc.Finite0.EncounterChanged);
+            bool showMcLine = !showTrj && (mcImpact || mcFuelShort || mcEnc || mcLongBurn);
 
             bool showSubLine = showTrj || showMcLine;
-            if (_trjErrLbl.gameObject.activeSelf != showSubLine)
-                _trjErrLbl.gameObject.SetActive(showSubLine);
+            if (_subLineBg.gameObject.activeSelf != showSubLine)
+                _subLineBg.gameObject.SetActive(showSubLine);
+            _subLineActionKind = 0;
+
             if (showTrj)
             {
+                _subLineActionKind = 1;
                 _fmt.Clear();
                 if (_trj.HasTarget)
                 {
@@ -1141,13 +862,24 @@ namespace VectorHUD.Widgets
             else if (showMcLine)
             {
                 _fmt.Clear();
-                if (_mc.Finite0.Valid && _mc.Finite0.ImpactWarning)
+                if (mcImpact)
                 {
-                    _fmt.Append("FINITE IMPACT WARN");
+                    _subLineActionKind = 3;
+                    _fmt.Append("IMPACT · REVIEW ›");
                     _trjErrLbl.color = VectorResources.Danger;
                 }
-                else if (_mc.Arrival0.Valid && _mc.Arrival0.HasEncounter)
+                else if (mcFuelShort)
                 {
+                    _subLineActionKind = 3;
+                    double deficit = Math.Max(0.0, _mc.Finite0.RemainingDv - _mc.Finite0.AvailableDv);
+                    _fmt.Append("FUEL -");
+                    _fmt.AppendFixed(deficit, 0, true);
+                    _fmt.Append(" m/s ›");
+                    _trjErrLbl.color = VectorResources.Danger;
+                }
+                else if (mcEnc)
+                {
+                    _subLineActionKind = 2;
                     string bName = _mc.Arrival0.BodyName;
                     if (!string.IsNullOrEmpty(bName))
                     {
@@ -1158,13 +890,15 @@ namespace VectorHUD.Widgets
                     AppendCompactMeters(_mc.Arrival0.PeAltitude);
                     _fmt.Append(" · CAP ");
                     _fmt.AppendFixed(_mc.Arrival0.CaptureDvCircular, 0, true);
+                    _fmt.Append(" ›");
                     _trjErrLbl.color = _mc.Arrival0.PeAltitude < 0.0 ? VectorResources.Danger : VectorResources.Accent;
                 }
                 else
                 {
-                    _fmt.Append("FINITE GL ");
-                    _fmt.AppendFixed(_mc.Finite0.GravLossDv, 1);
-                    _fmt.Append(" m/s");
+                    _subLineActionKind = 3;
+                    _fmt.Append(_mc.Finite0.EncounterChanged ? "SHIFT · GL " : "LONG BURN · GL ");
+                    _fmt.AppendFixed(_mc.Finite0.GravLossDv, 0);
+                    _fmt.Append(" ›");
                     _trjErrLbl.color = VectorResources.Amber;
                 }
                 _fmt.Commit(_trjErrLbl);

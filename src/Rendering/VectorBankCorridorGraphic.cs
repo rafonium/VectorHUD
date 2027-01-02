@@ -137,12 +137,6 @@ namespace VectorHUD.Rendering
             bool outOfCorr = Mathf.Abs(_azmErrDeg) > _corridorDeg;
             Color azmCol = !_sturnActive ? VectorResources.FgMuted : (outOfCorr ? VectorResources.Amber : VectorResources.Ok);
             VectorAA.AddCircleFilled(vh, new Vector2(azmX, corrY), 3.1f, 16, azmCol, aa);
-
-            // 1px outer border
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMax - 1f, r.xMax, r.yMax, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMin + 1f, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMin + 1f, r.yMax, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMax - 1f, r.yMin, r.xMax, r.yMax, VectorResources.Line);
         }
 
         private void DrawDiamond(VertexHelper vh, Vector2 c, float rad, Color col, float aa)

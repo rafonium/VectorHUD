@@ -1,122 +1,107 @@
 ---
 title: "VectorHUD — UI/UX & Engineering Design Guide"
 type: guide
-description: "Permanent user-approved UI/UX rules, interaction invariants, visual tokens, and module architecture for VectorHUD prototypes and KSP 1.12.5 C# implementation."
+description: "Permanent user-approved UI/UX rules, Fixed 4-Corner Open-Center Flight Deck architecture, 3-Tier progressive disclosure, visual tokens, and KSP 1.12.5 engineering standards."
 status: active
 ---
 
-# VectorHUD — Design & UX Guide (Permanent Reference)
+# VectorHUD — Design & UX Guide (Permanent Reference · v2)
 
-> **Mandatory Skill:** Every UI prototype, layout change, and Unity uGUI implementation for `VectorHUD` **MUST** follow the `no-ui-bullshit` skill (`C:\Users\VICTUS\.gemini\config\skills\no-ui-bullshit\SKILL.md`) alongside every rule in this guide.
+> **Mandatory Skill:** Every UI layout change and Unity uGUI implementation for `VectorHUD` **MUST** follow the `no-ui-bullshit` skill (`C:\Users\VICTUS\.gemini\config\skills\no-ui-bullshit\SKILL.md`) alongside every rule in this guide.
 
 ---
 
-## 1. Core Philosophy (`no-ui-bullshit`)
+## 1. Core Philosophy (`no-ui-bullshit` + Fixed 4-Corner Open-Center Cockpit)
 
 Every visible pixel, label, border, and control must directly help the pilot **understand, decide, act, navigate, or recover**. If an element does not earn its space, delete it.
 
+### Purpose-Built 4-Corner Architecture (No Generic Modular Drag Compromises)
+- **100% Open Central Sightline (Top-to-Bottom):** Top-center, center, and bottom-center stay completely unobstructed so the rocket nose, planetary horizon, runway approach, and docking port are never blocked.
+- **Cognitive Left/Right Split:**
+  - **Left Column = Flight Control & Execution (Pilot):** Top-Left (`TIME & MISSION` + Contextual `FLIGHT DIRECTOR`), Bottom-Left (`NAV & CONTROL` + Adaptive `STAGING`).
+  - **Right Column = Data, Systems & Propulsion (Flight Engineer):** Top-Right (`FLIGHT DATA` + `SHIP & CREW`) and Bottom-Right (`MANEUVER & ΔV`) share one slim, pixel-aligned **`148 px`** right column.
+- **True Corner Anchors & First-Class UI Scale:** Every corner panel uses native Unity corner anchoring and corner pivot (`(0,1)`, `(1,1)`, `(0,0)`, `(1,0)`). Changing **Master UI Scale (`75%–130%`)**, **Corner Margin (`0 / 6 / 12 / 18 px`)**, or **Module Gap (`0 / 3 / 6 / 12 px`, where `0 px` docks adjacent corner panels flush)** scales all 4 corners and all popups proportionally while keeping every corner locked flush to its screen edge (`0 px` drift).
+
 ### Explicitly Banned UI Patterns (Never Use Again)
 - **No decorative step numbers** (`01`, `02`, `03`, `04` on lists/checklists).
-- **No filler helper copy or subtitles** on self-evident orbital/flight actions (e.g., do not write sentences explaining `ALIGN PLANES` or `MATCH VELOCITY`).
-- **No redundant titles or duplicate headers** (e.g., remove `ATTITUDE HOLD` when `LIVE | PLAN` is already clear; remove `FLIGHT PLANNER` when the KSP icon + `ORBIT | RENDEZVOUS` tabs already explain the window).
-- **No idle status filler** (`SOLVER READY`, `READY`, etc.) — display status notices **only** for warnings, errors, or active autopilot takeover.
-- **No native numeric spin-arrows** (`▲`/`▼` on `<input type="number">`). All numeric fields are **direct keyboard entry only** (`type="text" inputmode="decimal"` + spin-button CSS suppression in HTML prototypes; pure `TMP_InputField` `DecimalNumber` in Unity uGUI).
-- **No asymmetric thick accent borders** (e.g., thick left stripe on cards) — all structural borders are uniform **`1 px`**.
-- **No layout-shifting OS scrollbars** — always use a **`3 px` overlay scrollbar** floating over the right edge (`0 px` layout width impact, hidden when content does not overflow, highlights cyan on hover).
+- **No filler helper copy or subtitles** on self-evident orbital/flight actions.
+- **No redundant titles or duplicate headers** (e.g., never duplicate top-level tabs inside embedded `FMC` panes; never duplicate mission buttons across multiple corners).
+- **No idle status filler** (`SOLVER READY`, `READY`, etc.) — show caution/status pills only when off-nominal or when an autopilot has control.
+- **No glaring solid-white active blocks** (`Fg` fill + black text) — use recessed well (`WellBg`) inactive + stepped matte elevated pill (`Surface2` + `Fg`, or `19%` semantic fill + bright semantic text) active.
+- **No native numeric spin-arrows** (`▲`/`▼`) — direct keyboard entry (`TMP_InputField`) only.
+- **No decorative or chrome border lines** — separate regions via stepped matte surface contrast, semantic fill tints, and spacing. Reserve `1 px` lines strictly for functional states (see §4).
+- **No layout-shifting OS scrollbars** — always use a **`3 px` overlay scrollbar** (`0 px` layout width impact).
 
 ---
 
-## 2. Layout Stability & Cursor Ergonomics (Non-Negotiable Invariants)
+## 2. 3-Tier Progressive Disclosure & Zero-Cursor-Drift Invariants
 
-### 2.1 Zero-Cursor-Drift (Anti-Jump Stability)
-Clicking any control that changes UI size or contents **must never shift that control or primary navigation away from the cursor (`0 px` drift)**:
+Every corner strictly follows the same 3-tier hierarchy:
 
-- **Horizontal Wings (`ATT`, `TUNE`, `Stage Detail`, `Crew Roster`, etc.):**
-  - Always expand **horizontally**, never vertically (preserve vertical viewport height).
-  - Anchor outward from the core module edge (`anchorMin=(1,0), anchorMax=(1,1), pivot=(0,0.5)` for right-expand in Unity uGUI) so the core stays **100% stationary (`0 px` shift)**.
-  - If a widget sits too close to a screen edge in KSP, **auto-flip** the wing to the opposite edge — never shove the core widget out from under the cursor.
-- **Popups & Tabbed Modals (`Flight Planner`, `Staging Manager`, `Settings`, etc.):**
-  - Always use a **fixed outer width and height** (never re-center or vertically resize a modal when switching tabs, operations, or adding/removing rows).
-  - Pin the header to top, primary selector grid below header, flexible/scrollable content in the middle, and action footer to the bottom.
-  - **Header-Draggable (Mandatory):** Every popup window MUST be freely draggable by its top header/title bar (`cursor: grab` / `grabbing`, ignoring interactive buttons/tabs inside the header), clamped cleanly inside screen bounds, and remember its position without snapping back or shifting under the cursor.
-- **Dynamic Values & Cycling Buttons:**
-  - All numbers use monospace **`tabular-nums`**.
-  - Cycling buttons (`OBT/SRF/TGT`, `GUID/OFF/AUTO`, `PLOT/REPLOT`) use fixed `min-width` so neighboring controls never jitter.
-- **Context Auto-Hide (Zero Dead Space):**
-  - Optional sub-sections (e.g., *Maneuver Node* in *Maneuver & ΔV*) vanish completely when inactive — no empty placeholder box, no shift to the remaining core section.
-
-### 2.2 Zero-Expansion Full-Surface Edit Mode
-- **0 px footprint change:** Entering `EDIT` mode never adds exterior drag bars or protruding corner handles (widgets can be positioned flush to screen edges `0,0`).
-- **No text or badges in Edit Mode:** Show **only** a crisp `1 px` cyan/blue outline (`#38BDF8`) + subtle translucent shield.
-- **Full-surface drag & non-interactive interior:** All buttons, inputs, dials, and scroll wheels inside the widget are blocked in `EDIT` mode; dragging anywhere on the module (core or open wing) moves it.
-- **Adaptive outline & in-bounds resize handle:** When a wing is expanded, the `1 px` blue outline wraps continuously around both core and wing, and the in-bounds bottom-right corner resize handle moves automatically to the outermost bottom-right corner (double-click handle resets scale to `100%`).
-- **`LOCK` mode:** Zero edit chrome (outline and resize handle vanish completely).
+1. **Tier 1 — ESSENTIAL (Always Visible at Rest):** Compact, scannable essentials anchored in the 4 corners. Context-only elements (`FLIGHT DIRECTOR`, `Maneuver Node`, `Crew Pill` on unmanned probes, `Master Caution`, `Plane Mode` indicator) vanish cleanly (`0 px` dead space) when irrelevant.
+2. **Tier 2 — EXPAND (Inline Detail Drawer, `0 px` Core Shift):**
+   - Triggered by ONE standardized **`18×18 px` pure-vector chevron toggle** (ghost at rest, `AccentFill` + flipped chevron when open).
+   - Fixed, deterministic expand direction directly into open adjacent space — left corners expand **Right (`→`)** or **Down (`↓`)**; right corners expand **Left (`←`)** or **Down (`↓`, `SHIP & CREW` matched `148 px` width)** — zero screen-edge flip gymnastics, zero cursor drift.
+3. **Tier 3 — POPUP WINDOWS (Advanced Planning & Management):**
+   - Fixed outer size, header-draggable, screen-clamped, and scaled seamlessly with global **UI Scale**:
+     - **`FMC` (Unified Flight Management Computer, `436 px` fixed width, top-anchored adaptive height `254 / 306 / 340 px`):** Single chronological 6-tab computer (`LAUNCH | ORBIT | TARGET | XFER | REENTRY | EXEC` — zero raw mod tab names!) with goal-driven `TARGET` (`ROUTE | LAMBERT | PHASING | CLASSIC`) and `EXEC` (`QUEUE | BURN`) sub-views, Smart Auto-Tab on open, non-destructive emerald Map Preview (`APPLY / CANCEL`), `0 px` tab-bar cursor drift, and `0 px` dead bottom void.
+     - **Staging Manager (`464×356`):** 2-tone drag cards, symmetry-group drag (`Shift+drag` splits `×1`), inline `+` stage insert, `LOCK`.
+     - **Telemetry Customizer (`472×296`):** 6-category KER/SystemHeat/FAR slot picker (6 Essential + 8 Extended) + Altitude Format (`AUTO | KSP`).
+     - **Settings & Mod Apps (`Alt+F8`):** 2-tab Control Center (`DECK` per-scene corner visibility + 13 Hide Stock/Mod toggles | `STYLE` live UI Scale slider + presets, Box Opacity, Corner Margin, Module Gap, NavBall Theme, Altitude Format, Guidance Backend, Staging Mode, Profiler) + separate Mod App Launcher.
+     - **Shortcut & Macro Studio (``Alt+` ``):** Command search, live click-to-rebind hotkeys with KSP flight-control safety warnings (`Ctrl`/`Shift` throttle, `Space` staging, `Alt+WASDQEX` trim, `Alt+L` stage lock), conflict resolution, and multi-step macro builder. All default hotkeys strictly avoid `Ctrl`/`Shift`/`Space`/trim keys.
 
 ---
 
 ## 3. Input & Precision Control Standards
 
-- **Decade Step Control (`÷10` / `×10`):** For stepped magnitude parameters (ΔV axes, attitude angles), use a compact **power-of-10 slider + `−`/`+` buttons** instead of crowded multi-button step rows or dropdown selectors.
-- **Double-Click Inline Exact Input:** Double-clicking any stepped numeric readout (`H/P/R`, `PRO/NML/RAD`) turns that exact dark monospace box into a direct text input (`Enter` or blur commits, `Esc` cancels, `0 px` layout jump).
-- **Relative-Delta Drag on Graphical Controls:** All graphical dials/arcs/bars (`HDG` compass, `PIT` arc, `ROL` bar) respond **only to relative dragging** with low sensitivity (`3 px` click deadzone so clicking never jumps values; `Shift` for fine-tune; double-click to reset `0°` where applicable).
-- **Two-Tone Drag Cards (Popup Managers):** In card lists like *Staging Manager*, visually separate the lighter **header bar** (the sole drag handle for reordering cards) from the darker **item well** (dedicated to drag & drop of child items/parts) to prevent accidental mis-drags.
+- **Decade Step Control (`÷10` / `×10`):** Power-of-10 slider + `−`/`+` buttons for ΔV axes and attitude angles.
+- **Direct Exact Input:** Recessed `WellBg` monospace `TMP_InputField` (`Enter`/blur commits, bottom `1 px` cyan underline only while focused or holding dirty `PLAN` edits).
+- **Relative-Delta Drag on Graphical Dials:** `HDG` compass, `PIT` arc, `ROL` bar respond strictly to relative drag (`3 px` click deadzone, `Shift` fine-tune, double-click resets `ROL 0°`).
+- **Two-Tone Drag Cards (Staging Manager):** Distinct lighter header bar (stage reorder drag handle) vs darker part well (symmetry-grouped part drag & drop).
 
 ---
 
-## 4. Visual System (Stepped Matte Tactical Aerospace)
+## 4. Visual System (Borderless Stepped Matte Tactical Aerospace)
 
-- **Pure Vector & Resolution-Independent:** Every panel, hairline, dial, NavBall, marker, and icon must scale crisply (`72%–130%`) with zero bitmap blur.
-- **Surface Hierarchy:**
-  - Panel: `rgba(10, 12, 16, 0.94)` / `#0A0C10`
-  - Raised surface / buttons: `#11151C` → hover `#191F29`
-  - Recessed well / input: `#06080B`
-  - Structural seam: `1 px` `rgba(255, 255, 255, 0.11)` (soft `0.06`, strong `0.24`)
-- **Typography:** Clean sans for micro-labels (`8–10 px`, uppercase, tight tracking), crisp monospace `tabular-nums` for all telemetry and inputs.
-- **Functional Semantics (Restrained, High-Contrast):**
-  - Primary value: `#F4F7FA` | Secondary: `#B8C2D0` | Label: `#6F7B8C`
-  - Maneuver / Active Burn / Next Stage: Amber `#F59E0B`
-  - Edit Outline / Plan Preview / Tune Active: Cyan `#38BDF8`
-  - Prograde / Nominal / Completed: Green `#22C55E`
-  - Normal: Purple `#A855F7` | Radial: Teal `#06B6D4` | Target: Pink `#EC4899`
-  - Stop / Abort / Danger: Red `#EF4444`
-- **Authentic KSP Cues:** Retain full stock information density on the NavBall (all vector markers, pitch/heading rings, throttle & G-meter) and use clean vector versions of iconic KSP glyphs (such as the 6-spoke amber KSP Maneuver Node icon).
+Applies uniformly to `VectorHUD` and sibling UI mods in `D:\Game\ksp-mod-dev\projects\` (`VectorAeroLab`, `BestPartIsNoPart`, `SmartBlocks`, `MoarConics`, `MoarPlumes`, `OPTAeroProfile`, `UmbilicalArm`, `WaterfallTaaFix`).
 
----
-
-## 5. Seamless Translation Layer (MechJeb2, Kerbal Engineer Redux & Stock)
-
-- **Zero Raw Mod UI / Terminology Leakage:** Never mirror MechJeb's or KER's IMGUI hierarchy, raw window layouts, or internal class names. Translate everything into unified native flight-deck controls (`GUID`, `HOLD`, `ATT`, `ORBIT`, `RENDEZVOUS`, `EXEC`/`STOP`, and customizable `PRIMARY`/`EXTENDED` telemetry slots).
-- **Kerbal Engineer Redux Bridge (`IKerBridge` → `KerbalEngineer.dll` v1.1.9.5):** Soft-optional cached reflection adapter tapping KER's 8 lazy static processors (`AtmosphericProcessor`, `ImpactProcessor`, `SurfaceDistanceProcessor`, `RendezvousProcessor`, `ThermalProcessor`, `AttitudeProcessor`, `SimulationProcessor`, `ManoeuvreProcessor`). Only calls `RequestUpdate()` for processors actively pinned in the user's visible telemetry slots (zero wasted CPU on unpinned readouts); gracefully falls back to Stock KSP APIs when KER is absent.
-- **SystemHeat & Nertea Bridge (`ISystemHeatBridge` → `SystemHeat.dll` v0.9.1.0):** Soft-optional cached reflection adapter reading `SystemHeatVessel.Simulator.HeatLoops` (2–5 Hz, `< 0.01 ms`, `0 ms` on chemical vessels with 0 loops). Integrated cleanly into **Resources, Comms & Power** (context auto-hiding loop rows + `RAD` / `RX` quick controls + `HOT`/`BOIL` warning pill only when off-nominal) and exposed as selectable `THM` telemetry slots (`SH MAX`, `SH FLX`, `BOIL`) in **Altimetry & Telemetry**.
-- **Graceful Fallback:** Automatically use MechJeb solvers/autopilots when available and cleanly fall back to Stock SAS / manual mode when absent (no hard DLL dependency).
-- **Smooth `ATT` Transition State Machine:**
-  1. Check `|ω| = vessel.angularVelocity.magnitude` when entering `ATT`.
-  2. If calm (`|ω| < 1.5°/s`): capture current `HDG/PIT/ROL` immediately (`0` snap).
-  3. If tumbling (`|ω| ≥ 1.5°/s`): engage `KILLROT` (`DAMPING`), live-track orientation in UI until `|ω| < 1.5°/s` for ~0.2 s, then auto-capture & hold.
-  4. Instant pilot override: dragging any dial/value during damping immediately respects the pilot's target.
-  5. **`LIVE | PLAN` Toggle:** In `PLAN` mode, edits preview via a cyan ghost reticle on the NavBall without moving the vessel until `APPLY`.
+- **Pure Vector & Resolution-Independent:** Crisp AA geometry + TMPro SDF across `75%–130%` UI Scale with zero bitmap blur.
+- **Unified Spatial Rhythm:** Corner margin `12 px` (configurable `0 / 6 / 12 / 18 px`), stacked corner gap `6 px` (configurable `0 / 3 / 6 / 12 px`, `0 px` flush docking), internal padding `8 px`, standard header controls `18–20 px`, progress/VSI/margin bars `3 px` (`2 px` burn bar on active stage).
+- **3-Tier Typography Scale:** Hero (`14.5–17.5 pt` bold tabular: Altitude, Velocity, Stage/Node ΔV) · Value (`8.5–9.5 pt` bold tabular) · Micro-Label (`7.5 pt` uppercase bold `FgMuted`).
+- **Borderless Stepped Matte Surface Hierarchy:**
+  - Corner Core (`PanelBg`): `#0A0C10` @ `94%`
+  - Floating Popup (`PopupBg`): `#0E1218` @ `98%`
+  - Attached Expand Drawer (`WingBg`): `#07090D` @ `96%`
+  - Interactive Button / Header / Footer (`Surface1`): `#131822` → Hover / Active Segmented (`Surface2`): `#1C2432`
+  - Recessed Well / Input / Inactive Segmented (`WellBg`): `#05070A`
+- **Strict Border Policy (Functional Exceptions Only):**
+  1. Floating popup active-drag cyan outline (`#38BDF8` only while dragging; `Color.clear` at rest).
+  2. Focused or dirty `TMP_InputField` (`1 px` bottom cyan underline only while actively focused or holding pending `PLAN` edits).
+  3. Active drag-and-drop highlight in Staging Manager.
+  4. Safety-critical & active hazard cues (`Slide-to-Abort` restrained danger hairline; path-constrained reentry energy corridor alert).
+  5. Instrument data graphics (NavBall rings/markers, attitude dials, ascent/reentry/corridor curves & ticks, VSI zero tick, G-meter peak tick).
+- **Functional Semantics:** Primary `#F4F7FA` · Secondary `#B8C2D0` · Muted `#6F7B8C` · Amber `#F59E0B` (`19%` fill) · Cyan `#38BDF8` (`19%` fill) · Green `#22C55E` (`19%` fill) · Purple `#A855F7` · Teal `#06B6D4` · Pink `#EC4899` · Danger `#EF4444` (`20%` fill).
 
 ---
 
-## 6. Standalone Modular Architecture & Prototype Inventory
+## 5. Seamless Translation Layer (Zero Raw Mod Leakage)
 
-Each instrument is a compact, independent module (supporting magnetic edge snap in KSP) so layouts adapt cleanly between Flight, Map View, and Tracking Station:
+All 12 soft-optional bridges (`MechJeb2`, `KER`, `TWP`, `MoarConics`, `Trajectories`, `FAR`, `SystemHeat`, `FMRS`, `TAC-LS`, `CryoTanks`, `AppLauncher`, `VesselSystems`) remain cached-reflection, zero-hard-dependency adapters translated into unified native flight-deck controls.
 
-| Module | Prototype | Key Specs |
-|---|---|---|
-| **Navigation & Vessel Control** | [nav-control.html](prototype/nav-control.html) | Full-info Vector NavBall (`THR`/`G`, `OBT/SRF/TGT`), right-side guidance icon rail (`SAS`+`Smart A.S.S.` translation), bottom utility bar (`RCS`/`BRK`/`GEAR`/`LGHT` + accident-proof **Slide-to-Abort**), right-expand `ATT` wing (`LIVE\|PLAN`, relative-drag dials, decade slider, dbl-click exact input). |
-| **Staging** | [staging.html](prototype/staging.html) | Standalone center-locked scroll rail (`UP` / `NEXT` / `✓`) with ΔV per stage, right-expand collapsible Stage Detail, `STAGE` + `MANAGE` buttons, fixed-height 2-tone drag & drop Staging Manager popup. |
-| **Maneuver & ΔV + Flight Planner** | [maneuver.html](prototype/maneuver.html) | Ultra-compact 3-section horizontal strip: `ΔV` (`DYN\|VAC\|ASL` + KSP Planner icon) \| auto-hiding `Maneuver Node` (`WARP`/`EXEC`/`TUNE`/`×`) \| collapsible `TUNE` wing (decade slider + dbl-click exact input) + fixed-size `ORBIT \| RENDEZVOUS` popup. |
-| **Altimetry & Orbital Telemetry** | [altimetry.html](prototype/altimetry.html) | Ultra-slim 2-section strip (`ASL\|AGL` with selectable `AUTO` `m/km/Mm/Gm` or `KSP` `m/K/M/G` altitude format, full-width altitude row, log center-zero `VSI` bar, config trigger \| 10 dense customizable telemetry slots) + right-expand extended wing (5 customizable slots) + header-draggable KER Translation Layer customizer (6 KER categories, presets, drag-reorder). |
-| **Crew Indicator & Roster** | [crew.html](prototype/crew.html) | Zero-3D-camera replacement for stock Kerbal Portraits: compact seat role matrix (`P/E/S`) + control state + right-expand horizontal Roster (`IVA`/`EVA`/`XFR`, `3 px` overlay scroll) + header-draggable pod transfer modal. |
-| **Time Warp & Mission Clock** | [timewarp.html](prototype/timewarp.html) | Ultra-slim clock (`MET\|UT` / RSS date, pause) + clickable warp step bar (`RAIL` / `PHYS` / `BetterTimeWarp`) + instant `1×` kill + right-expand horizontal Quick-Warp wing (`AP`/`PE`/`NODE`/`DAWN`). |
-| **Resources, Comms & Power** | [resources.html](prototype/resources.html) | Vector CommNet signal bars (`DSN`/`RLY`/`PLASMA`), `STG\|ALL` scope, clickable flow-lock bars (`EC`, Cryo `LH2`/`CH4`/`OX`, `MONO`, `ABL`), context `HOT`/`BOIL` alert pill, + right-expand power & auto-showing **SystemHeat Loop** (`L0`/`L1`, `RAD OPEN/SHUT`, `RX ON/SCRAM`) wing. |
-| **Command Palette & Shortcuts** | [command-palette.html](prototype/command-palette.html) | Optional vector Pinned Strip (zero 38×38 bitmaps) + `Ctrl+Space` header-draggable fixed-height Command Palette (fuzzy search, category tabs, pin toggle, live click-to-rebind hotkeys for MechJeb2 & VectorHUD). |
-| **Master Settings & App Launcher** | [settings-apps.html](prototype/settings-apps.html) | `Alt+F8` header-draggable fixed-height Control Center (`LAYOUT` + `HIDE STOCK`, `MODULES` per scene, `STYLE` + micro-profiler) with a single **`APPS`** button opening a separate header-draggable **Mod App Launcher** window wrapping `ApplicationLauncher` safely. |
+---
+
+## 6. 4-Corner Flight Deck Inventory
+
+| Corner | Panels & Dimensions | Tier 1 (Essential) | Tier 2 (Expand Drawer) | Tier 3 (Popup) |
+|---|---|---|---|---|
+| **Top-Left** | `TIME & MISSION` (`280×54`) + `FLIGHT DIRECTOR` (`280 px`, `0 px` in Orbit) | `MET\|UT`, clock, Pause, **`FMC`**, `⚙`, warp pips + contextual **Ascent / Entry / Surface** director strip | Right (`→`): Quick-Warp (`AP/PE/NODE/DAWN/ENTRY`). Down (`↓`): Inline Ascent Quick-Setup OR clean **Live Entry Monitor** (Corridor + Bank/ILS Gauge + FAR Flaps) | **`FMC`** (`436×254..340`, Smart Auto-Tab: `LAUNCH\|ORBIT\|TARGET\|XFER\|REENTRY\|EXEC`) |
+| **Top-Right** | `FLIGHT DATA` (`148×192`) + `SHIP & CREW` (`148×32..182`) | `ASL\|AGL`, Hero Altitude (`14.5 pt`), `132 px` VSI, **6 single-column KER slots** + CommNet, smart Master Caution (inline on probes, `16 px` sub-banner on crewed), clickable **Crew Pill (`3/3`, hidden on probes)**, Stacked Bar-Under-Row Vitals (`132 px` bars) | `FLIGHT DATA` Left (`←`, `248×192`, `0 px` overhang): `+8` Extended Telemetry + 1-click presets (`ASC\|ORB\|LND\|THM\|RDV`). `SHIP & CREW` Down (`↓`, matched `148×224` width): 4-tab Ship Drawer (`SYS\|LS\|CREW\|RES`) | Telemetry Customizer (`472×296`), Crew Pod Transfer (`310×214`) |
+| **Bottom-Left** | `NAV & CONTROL` (`372×296`) + `STAGING` (`SMART PILL`, `6 px` above) | Symmetric `[OBT]` — **Vel Hero** — `[PLN*][GUID/SAS]`, pure-vector NavBall + Guidance Rail, `RCS/BRK/GEAR/LGHT` + Slide-to-Abort + adaptive Staging (`116×28` Mini-Pill in Orbit / active rail with part glyphs & `2 px` fuel bar on Launch/EDL) | Right (`→`): `ATT` Attitude Computer (`LIVE\|PLAN`, relative-drag dials, decade slider) + Symmetry-grouped Stage Detail & native `FMRS` panel | Staging Manager (`464×356`) |
+| **Bottom-Right** | `MANEUVER & ΔV` (`148×112` → `322×112`) | `DYN\|VAC\|ASL` matte pills, 6-spoke `FMC` icon, Stage/Total ΔV, TWR, Burn + leftward auto-appearing Active Node (`WARP/EXEC/TUNE/×`, clickable `IMPACT`/`FUEL SHORT`/`ENCOUNTER`/`LONG BURN` strip + Map micro-tags) | Left (`←`): Precision Node Editor (`TUNE`: decade slider, `PRO/NML/RAD`, `< #1/N >`, `MRG`, `±o/±t`, `SNAP`, Undo/Redo) | `FMC:ORBIT` / `FMC:TARGET` / `FMC:EXEC` |
 
 ---
 
 ## 7. Performance Non-Negotiables (KSP 1.12.5)
 
 - **Budget:** `< 0.25 ms/frame` CPU, **`0 B/frame` steady-state GC allocation**.
-- **Unity uGUI Rules:** Dedicated sub-`Canvas` per widget (never attach to `UIMasterController.mainCanvas`), `ZeroAllocFormatter` (`char[]` + `TMP_Text.SetCharArray`), `raycastTarget = false` on non-interactive graphics, no `OnGUI()`, no real-time `GrabPass`/blur shaders, read stock `vessel.VesselDeltaV` instead of building a custom fuel simulator.
+- **Unity uGUI Rules:** Dedicated sub-`Canvas` per corner panel (never attach to `UIMasterController.mainCanvas`), `ZeroAllocFormatter` (`char[]` + `TMP_Text.SetCharArray`), `raycastTarget = false` on non-interactive graphics, no `OnGUI()`, no real-time `GrabPass`/blur shaders, hover-only `InputLockManager` (`ControlTypes.MAP_UI` only — never lock `CAMERACONTROLS`).

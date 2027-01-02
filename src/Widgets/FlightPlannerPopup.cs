@@ -36,12 +36,27 @@ namespace VectorHUD.Widgets
 
         public bool IsOpen => _popup.IsOpen;
 
-        // Header Tabs (0=ORBIT, 1=TARGET, 2=TRANSFER, 3=EXEC, 4=BURST when MoarConics installed)
-        private readonly VectorRectGraphic[] _tabBgs = new VectorRectGraphic[5];
-        private readonly TextMeshProUGUI[] _tabLbls = new TextMeshProUGUI[5];
-        private readonly GameObject[] _tabPanes = new GameObject[5];
-        private BurstManeuverPane _burstPane;
+        // Header Tabs (0=ORBIT, 1=TARGET, 2=TRANSFER, 3=EXEC)
+        private readonly VectorRectGraphic[] _tabBgs = new VectorRectGraphic[4];
+        private readonly TextMeshProUGUI[] _tabLbls = new TextMeshProUGUI[4];
+        private readonly GameObject[] _tabPanes = new GameObject[4];
+        private TargetRoutePane _targetRoutePane;
+        private ExecBurnPane _execBurnPane;
+        private GameObject _tgtClassicHostGo;
+        private GameObject _execQueueHostGo;
+        private GameObject _execBurnHostGo;
+        private readonly VectorRectGraphic[] _exSubBgs = new VectorRectGraphic[2];
+        private readonly TextMeshProUGUI[] _exSubLbls = new TextMeshProUGUI[2];
+        private VectorRectGraphic _exUndoBg, _exRedoBg;
+        private TextMeshProUGUI _exUndoLbl, _exRedoLbl;
+        private GameObject _trimIdleGo, _trimCommitGo;
+        private VectorRectGraphic _ftRelayBg;
+        private TextMeshProUGUI _ftRelayLbl;
+        private int _relayTargetMode; // 0=none, 1=TargetRoute, 2=ExecBurn
         private int _activeTab;
+        private int _execSubTab; // 0=QUEUE, 1=BURN
+        private RectTransform _chainBarRt;
+        private RectTransform _opParamWellRt;
 
         // Shared Chaining State (ORBIT + TARGET)
         private bool _appendAfterLast = true;
@@ -157,22 +172,72 @@ namespace VectorHUD.Widgets
 
         private float _nextPoll;
 
-        public FlightPlannerPopup(Transform canvasRoot, MechJebManeuverBridge mnv, TwpBridge twp, bool isTrackingStation, MoarConicsBridge mc = null)
+        public FlightPlannerPopup(
+            Transform canvasRoot,
+            MechJebManeuverBridge mnv,
+            TwpBridge twp,
+            bool isTrackingStation,
+            MoarConicsBridge mc = null,
+            Transform embeddedHost = null,
+            Action onRequestHostShow = null,
+            Action onRequestHostHide = null)
         {
             _mnv = mnv;
             _twp = twp;
             _mc = mc;
             _isTrackingStation = isTrackingStation;
 
-            _popup = PopupFrame.Create("FlightPlanner", canvasRoot, 436f, 336f, 26f, 28f);
-            _popup.OnClosed += () => _burstPane?.SetTabActive(false);
+            if (embeddedHost != null)
+            {
+                _popup = PopupFrame.CreateEmbedded("FlightPlanner", embeddedHost, 436f, 312f, 0f, 28f);
+                VectorResources.SetTopLeft(_popup.RootRect, 0f, 0f, 436f, 312f);
+                _popup.OnRequestHostShow = onRequestHostShow;
+                _popup.OnRequestHostHide = onRequestHostHide;
+            }
+            else
+            {
+                _popup = PopupFrame.Create("FlightPlanner", canvasRoot, 436f, 336f, 26f, 28f);
+                _popup.OnClosed += OnHostHidden;
+            }
 
-            BuildHeader();
-            BuildBody();
+            if (_popup.HeaderRect != null) BuildHeader();
             BuildFooter();
+            BuildBody();
 
             _xferMode = (_twp != null && _twp.IsInstalled) ? 0 : 1;
             SwitchTab(_isTrackingStation ? 2 : 0);
+        }
+
+        public int ActivePlannerTab => _activeTab;
+
+        public void SelectEmbeddedTab(int tab)
+        {
+            SwitchTab(tab);
+            SyncSubPaneActivation();
+            SyncLive(FlightGlobals.ActiveVessel, forceRebuild: true);
+        }
+
+        public void SelectTargetSubMode(int mode)
+        {
+            SwitchTab(1);
+            _targetRoutePane?.SelectMode(mode);
+            RefreshFooterButtons();
+            SyncSubPaneActivation();
+            SyncLive(FlightGlobals.ActiveVessel, forceRebuild: true);
+        }
+
+        public void SelectExecSubTab(int subTab)
+        {
+            SwitchTab(3);
+            SwitchExecSubTab(subTab);
+            SyncLive(FlightGlobals.ActiveVessel, forceRebuild: true);
+        }
+
+        public void OnHostHidden()
+        {
+            _targetRoutePane?.SetTabActive(false);
+            _execBurnPane?.SetTabActive(false);
+            _mc?.CancelPreview();
         }
 
         public void BindIntegrations(Action<double, double> onSendToLaunch, Action<int> onSelectTuneNode, Action onOpenReentryPlan = null)
@@ -192,7 +257,7 @@ namespace VectorHUD.Widgets
             if (forceTab.HasValue) SwitchTab(forceTab.Value);
             else if (_isTrackingStation) SwitchTab(2);
             _popup.Show();
-            _burstPane?.SetTabActive(_activeTab == 4);
+            SyncSubPaneActivation();
             SyncLive(FlightGlobals.ActiveVessel, forceRebuild: true);
         }
 
@@ -204,25 +269,20 @@ namespace VectorHUD.Widgets
                 Open(forceTab);
         }
 
-        public void ToggleBurst(int? subTab = null)
-        {
-            if (_burstPane == null) { Toggle(0); return; }
-            if (_popup.IsOpen && _activeTab == 4 && (!subTab.HasValue || _burstPane.ActiveSubTab == subTab.Value))
-            {
-                _popup.Hide();
-                return;
-            }
-            if (subTab.HasValue) _burstPane.SelectSubTab(subTab.Value);
-            Open(4);
-        }
-
         public void UpdateFrame(Vessel v)
         {
             if (!_popup.IsOpen) return;
-            _burstPane?.UpdateEveryFrame();
+            _targetRoutePane?.UpdateEveryFrame();
             if (Time.unscaledTime < _nextPoll) return;
             _nextPoll = Time.unscaledTime + 0.15f;
             SyncLive(v, forceRebuild: false);
+        }
+
+        private void SyncSubPaneActivation()
+        {
+            bool open = _popup.IsOpen;
+            _targetRoutePane?.SetTabActive(open && _activeTab == 1);
+            _execBurnPane?.SetTabActive(open && _activeTab == 3 && _execSubTab == 1);
         }
 
         // =========================================================================
@@ -234,20 +294,17 @@ namespace VectorHUD.Widgets
             var title = VectorResources.CreateText("Title", h, "PLANNER", 8.8f, VectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
             VectorResources.SetTopLeft(title.rectTransform, 8f, 6f, 54f, 14f);
 
-            string[] tabs = { "ORBIT", "TARGET", "TRANSFER", "EXEC", "BURST" };
-            float[] widths = { 54f, 58f, 70f, 48f, 54f };
-            float x = 65f;
-            bool showBurst = !_isTrackingStation && _mc != null && _mc.IsInstalled;
-            for (int i = 0; i < 5; i++)
+            string[] tabs = { "ORBIT", "TARGET", "TRANSFER", "EXEC" };
+            float[] widths = { 62f, 68f, 80f, 60f };
+            float x = 66f;
+            for (int i = 0; i < 4; i++)
             {
                 int idx = i;
                 VectorResources.CreateButton("PTab_" + tabs[i], h, tabs[i], 7.8f, () => SwitchTab(idx), out _tabBgs[i], out _tabLbls[i]);
                 VectorResources.SetTopLeft(_tabBgs[i].rectTransform, x, 4f, widths[i], 18f);
-                if (i == 4 && !showBurst) _tabBgs[i].gameObject.SetActive(false);
-                x += widths[i] + 3f;
+                x += widths[i] + 4f;
             }
 
-            // 1-click synergy bridge to NASA Deorbit / Reentry Planner!
             VectorResources.CreateButton("PTab_Entry", h, "ENTRY", 7.4f, () => _onOpenReentryPlan?.Invoke(), out _hdrEntryBg, out _hdrEntryLbl);
             VectorResources.SetButtonStyle(_hdrEntryBg, _hdrEntryLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
             VectorResources.SetTopLeft(_hdrEntryBg.rectTransform, 366f, 4f, 44f, 18f);
@@ -256,40 +313,26 @@ namespace VectorHUD.Widgets
 
         private void BuildBody()
         {
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 4; i++)
             {
                 _tabPanes[i] = VectorResources.CreateUIObject("Pane_" + i, _popup.BodyRect);
                 VectorResources.Stretch(_tabPanes[i].GetComponent<RectTransform>());
                 _tabPanes[i].SetActive(false);
             }
 
-            // Shared Chaining Strip + Shared Parameter Well (reparented smoothly between ORBIT & TARGET -> 0 duplicate widgets!)
             BuildSharedChainBar();
+            BuildSharedOpParamWell();
             BuildOrbitTab(_tabPanes[0].transform);
             BuildTargetTab(_tabPanes[1].transform);
-            BuildSharedOpParamWell();
             BuildTransferTab(_tabPanes[2].transform);
             BuildExecTab(_tabPanes[3].transform);
-
-            if (!_isTrackingStation && _mc != null && _mc.IsInstalled)
-            {
-                _burstPane = new BurstManeuverPane(
-                    _tabPanes[4].transform,
-                    _mc,
-                    SetStatus,
-                    () =>
-                    {
-                        Vessel v = FlightGlobals.ActiveVessel;
-                        RefreshChainBar(v);
-                        RebuildNodeQueue(v, force: true);
-                    });
-            }
         }
 
         private void BuildSharedChainBar()
         {
             var bar = VectorResources.CreateUIObject("ChainBar", _tabPanes[0].transform);
-            VectorResources.SetTopLeft(bar.GetComponent<RectTransform>(), 0f, 0f, 420f, 22f);
+            _chainBarRt = bar.GetComponent<RectTransform>();
+            VectorResources.SetTopLeft(_chainBarRt, 0f, 0f, 420f, 22f);
             _chainBtnGroup = VectorResources.CreateUIObject("ChainBtns", bar.transform);
             VectorResources.Stretch(_chainBtnGroup.GetComponent<RectTransform>());
 
@@ -332,29 +375,75 @@ namespace VectorHUD.Widgets
 
         private void BuildTargetTab(Transform p)
         {
-            var telem = VectorResources.CreatePanel("TgtTelem", p, VectorResources.WellBg, VectorResources.Line, 1f);
-            VectorResources.SetTopLeft(telem.rectTransform, 0f, 26f, 420f, 21f);
-            _tgtNameLbl = VectorResources.CreateText("TgtN", telem.transform, "NO TARGET SELECTED", 8.0f, VectorResources.Accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
-            VectorResources.SetTopLeft(_tgtNameLbl.rectTransform, 8f, 1f, 232f, 19f);
-            _tgtStatsLbl = VectorResources.CreateText("TgtS", telem.transform, "INC --", 7.8f, VectorResources.Amber, TextAlignmentOptions.MidlineRight, FontStyles.Bold, true);
-            VectorResources.SetTopLeft(_tgtStatsLbl.rectTransform, 242f, 1f, 170f, 19f);
+            bool hasMc = !_isTrackingStation && _mc != null && _mc.IsInstalled;
 
+            _tgtClassicHostGo = VectorResources.CreateUIObject("TgtClassicHost", p);
+            VectorResources.Stretch(_tgtClassicHostGo.GetComponent<RectTransform>());
+
+            if (!hasMc)
+            {
+                var telem = VectorResources.CreatePanel("TgtTelem", _tgtClassicHostGo.transform, VectorResources.WellBg, Color.clear, 0f);
+                VectorResources.SetTopLeft(telem.rectTransform, 0f, 26f, 420f, 21f);
+                _tgtNameLbl = VectorResources.CreateText("TgtN", telem.transform, "NO TARGET SELECTED", 8.0f, VectorResources.Accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+                VectorResources.SetTopLeft(_tgtNameLbl.rectTransform, 8f, 1f, 232f, 19f);
+                _tgtStatsLbl = VectorResources.CreateText("TgtS", telem.transform, "INC --", 7.8f, VectorResources.Amber, TextAlignmentOptions.MidlineRight, FontStyles.Bold, true);
+                VectorResources.SetTopLeft(_tgtStatsLbl.rectTransform, 242f, 1f, 170f, 19f);
+            }
+
+            float opY = hasMc ? 50f : 51f;
             for (int i = 0; i < 5; i++)
             {
                 int idx = i;
-                VectorResources.CreateButton("Tgt_" + i, p, TargetOpLabels[i], 7.4f, () =>
+                VectorResources.CreateButton("Tgt_" + i, _tgtClassicHostGo.transform, TargetOpLabels[i], 7.4f, () =>
                 {
                     _selTargetIdx = idx;
                     RefreshOpSelection();
                 }, out _tgtOpBgs[i], out _tgtOpLbls[i]);
-                VectorResources.SetTopLeft(_tgtOpBgs[i].rectTransform, i * 84.75f, 51f, 81f, 21f);
+                VectorResources.SetTopLeft(_tgtOpBgs[i].rectTransform, i * 84.75f, opY, 81f, 21f);
+            }
+
+            if (hasMc)
+            {
+                _targetRoutePane = new TargetRoutePane(
+                    p, _mc, SetStatus,
+                    () =>
+                    {
+                        Vessel v = FlightGlobals.ActiveVessel;
+                        RefreshChainBar(v);
+                        RebuildNodeQueue(v, force: true);
+                    },
+                    classicOn =>
+                    {
+                        _tgtClassicHostGo.SetActive(classicOn);
+                        if (_activeTab == 1 && classicOn)
+                        {
+                            MountSharedOpControls(_tgtClassicHostGo.transform, chainY: 24f, wellY: 75f);
+                            RefreshOpSelection();
+                        }
+                        RefreshFooterButtons();
+                    });
+            }
+        }
+
+        private void MountSharedOpControls(Transform host, float chainY, float wellY)
+        {
+            if (_chainBarRt != null)
+            {
+                _chainBarRt.SetParent(host, false);
+                VectorResources.SetTopLeft(_chainBarRt, 0f, chainY, 420f, 22f);
+            }
+            if (_opParamWellRt != null)
+            {
+                _opParamWellRt.SetParent(host, false);
+                VectorResources.SetTopLeft(_opParamWellRt, 0f, wellY, 420f, 192f);
             }
         }
 
         private void BuildSharedOpParamWell()
         {
-            var well = VectorResources.CreatePanel("OpParamWell", _tabPanes[0].transform, VectorResources.WellBg, VectorResources.Line, 1f);
-            VectorResources.SetTopLeft(well.rectTransform, 0f, 76f, 420f, 192f);
+            var well = VectorResources.CreatePanel("OpParamWell", _tabPanes[0].transform, VectorResources.WellBg, Color.clear, 0f);
+            _opParamWellRt = well.rectTransform;
+            VectorResources.SetTopLeft(_opParamWellRt, 0f, 76f, 420f, 192f);
             Transform w = well.transform;
 
             // TimeSelector group (y = 6..94)
@@ -390,7 +479,7 @@ namespace VectorHUD.Widgets
             _tsValInp.onEndEdit.AddListener(OnTimeParamChanged);
             _tsValRowGo.SetActive(false);
 
-            var seam = VectorResources.CreatePanel("OpMidSeam", w, VectorResources.LineSoft, Color.clear, 0f);
+            var seam = VectorResources.CreatePanel("OpMidSeam", w, Color.clear, Color.clear, 0f);
             VectorResources.SetTopLeft(seam.rectTransform, 8f, 96f, 404f, 1f);
 
             // Hohmann 4-toggle row (visible ONLY on Hohmann op)
@@ -462,7 +551,7 @@ namespace VectorHUD.Widgets
             // Row 1 (y=0..20): Origin [< Earth >] -> Dest [< Mars >] + PK / INC / AR / CAP
             VectorResources.CreateButton("OrPrev", p, "<", 8.5f, () => CycleTwpOrigin(-1), out var opBg, out _);
             VectorResources.SetTopLeft(opBg.rectTransform, 0f, 0f, 16f, 20f);
-            var orBox = VectorResources.CreatePanel("OrBox", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var orBox = VectorResources.CreatePanel("OrBox", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(orBox.rectTransform, 17f, 0f, 60f, 20f);
             _twpOriginLbl = VectorResources.CreateText("OrL", orBox.transform, "EARTH", 7.4f, VectorResources.Fg, TextAlignmentOptions.Center, FontStyles.Bold, true);
             VectorResources.Stretch(_twpOriginLbl.rectTransform, 2f, 0f, 2f, 0f);
@@ -474,7 +563,7 @@ namespace VectorHUD.Widgets
 
             VectorResources.CreateButton("DsPrev", p, "<", 8.5f, () => CycleTwpDest(-1), out var dpBg, out _);
             VectorResources.SetTopLeft(dpBg.rectTransform, 108f, 0f, 16f, 20f);
-            var dsBox = VectorResources.CreatePanel("DsBox", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var dsBox = VectorResources.CreatePanel("DsBox", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(dsBox.rectTransform, 125f, 0f, 60f, 20f);
             _twpDestLbl = VectorResources.CreateText("DsL", dsBox.transform, "MARS", 7.4f, VectorResources.Accent, TextAlignmentOptions.Center, FontStyles.Bold, true);
             VectorResources.Stretch(_twpDestLbl.rectTransform, 2f, 0f, 2f, 0f);
@@ -505,7 +594,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_twpCapBg.rectTransform, 384f, 0f, 36f, 20f);
 
             // Left: Porkchop Heatmap Box (x=0..216, y=24..214, h=190)
-            var plotFrame = VectorResources.CreatePanel("TwpPlotFrame", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var plotFrame = VectorResources.CreatePanel("TwpPlotFrame", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(plotFrame.rectTransform, 0f, 24f, 216f, 190f);
 
             var plotGo = VectorResources.CreateUIObject("TwpPlotImg", plotFrame.transform);
@@ -564,7 +653,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(rBg.rectTransform, 189f, 166f, 23f, 19f);
 
             // Right: Telemetry & Native Integration Card (x=222..420, y=24..214, h=190)
-            var infoCard = VectorResources.CreatePanel("TwpInfoCard", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var infoCard = VectorResources.CreatePanel("TwpInfoCard", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(infoCard.rectTransform, 222f, 24f, 198f, 190f);
             Transform ic = infoCard.transform;
 
@@ -588,7 +677,7 @@ namespace VectorHUD.Widgets
             _twpLanLbl = VectorResources.CreateText("LanL", ic, "INC -- · LAN --", 7.8f, VectorResources.Accent, TextAlignmentOptions.Left, FontStyles.Bold, true);
             VectorResources.SetTopLeft(_twpLanLbl.rectTransform, 7f, 92f, 184f, 15f);
 
-            var s1 = VectorResources.CreatePanel("IcSeam", ic, VectorResources.LineSoft, Color.clear, 0f);
+            var s1 = VectorResources.CreatePanel("IcSeam", ic, Color.clear, Color.clear, 0f);
             VectorResources.SetTopLeft(s1.rectTransform, 6f, 111f, 186f, 1f);
 
             var m3Lbl = VectorResources.CreateText("M3L", ic, "3D MAP", 7.0f, VectorResources.FgMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
@@ -676,7 +765,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_mjXfPeInp.GetComponent<RectTransform>(), 358f, 0f, 62f, 20f);
 
             // Left: MJ2 Porkchop Plot (x=0..216, y=26..218)
-            var plotFrame = VectorResources.CreatePanel("MjPlotFrame", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var plotFrame = VectorResources.CreatePanel("MjPlotFrame", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(plotFrame.rectTransform, 0f, 26f, 216f, 192f);
             _mjXfPlotBoxGo = plotFrame.gameObject;
 
@@ -731,7 +820,7 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(maBg.rectTransform, 108f, 168f, 102f, 19f);
 
             // Right: MJ2 Info Card
-            var card = VectorResources.CreatePanel("MjXfCard", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var card = VectorResources.CreatePanel("MjXfCard", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(card.rectTransform, 222f, 26f, 198f, 192f);
             Transform c = card.transform;
 
@@ -769,7 +858,7 @@ namespace VectorHUD.Widgets
 
         private void BuildMoonReturnPane(Transform p)
         {
-            var card = VectorResources.CreatePanel("MoonRetCard", p, VectorResources.WellBg, VectorResources.Line, 1f);
+            var card = VectorResources.CreatePanel("MoonRetCard", p, VectorResources.WellBg, Color.clear, 0f);
             VectorResources.SetTopLeft(card.rectTransform, 0f, 4f, 420f, 140f);
             Transform c = card.transform;
 
@@ -792,74 +881,180 @@ namespace VectorHUD.Widgets
 
         private void BuildExecTab(Transform p)
         {
-            var card = VectorResources.CreatePanel("ExecCard", p, VectorResources.WellBg, VectorResources.Line, 1f);
-            VectorResources.SetTopLeft(card.rectTransform, 0f, 0f, 420f, 62f);
+            bool hasMc = !_isTrackingStation && _mc != null && _mc.IsInstalled;
+            float topOffset = hasMc ? 24f : 0f;
+            float hostH = 268f - topOffset;
+
+            if (hasMc)
+            {
+                string[] subNames = { "QUEUE", "BURN" };
+                for (int i = 0; i < 2; i++)
+                {
+                    int s = i;
+                    VectorResources.CreateButton("ExSub_" + subNames[i], p, subNames[i], 7.5f,
+                        () => SwitchExecSubTab(s), out _exSubBgs[i], out _exSubLbls[i]);
+                    VectorResources.SetTopLeft(_exSubBgs[i].rectTransform, i * 82f, 0f, 78f, 20f);
+                }
+
+                VectorResources.CreateButton("ExUndo", p, "UNDO", 7.1f, () =>
+                {
+                    if (_mc.PerformUndo()) { RefreshExecControls(); RebuildNodeQueue(FlightGlobals.ActiveVessel, true); }
+                }, out _exUndoBg, out _exUndoLbl);
+                VectorResources.SetTopLeft(_exUndoBg.rectTransform, 314f, 0f, 50f, 20f);
+
+                VectorResources.CreateButton("ExRedo", p, "REDO", 7.1f, () =>
+                {
+                    if (_mc.PerformRedo()) { RefreshExecControls(); RebuildNodeQueue(FlightGlobals.ActiveVessel, true); }
+                }, out _exRedoBg, out _exRedoLbl);
+                VectorResources.SetTopLeft(_exRedoBg.rectTransform, 368f, 0f, 52f, 20f);
+            }
+
+            _execQueueHostGo = VectorResources.CreateUIObject("ExecQueueHost", p);
+            VectorResources.SetTopLeft(_execQueueHostGo.GetComponent<RectTransform>(), 0f, topOffset, 420f, hostH);
+            Transform qp = _execQueueHostGo.transform;
+
+            var card = VectorResources.CreatePanel("ExecCard", qp, VectorResources.WellBg, Color.clear, 0f);
+            VectorResources.SetTopLeft(card.rectTransform, 0f, 0f, 420f, 58f);
             Transform c = card.transform;
 
             VectorResources.CreateButton("ExWarp", c, "AUTOWARP", 7.4f, () => { _mnv.Autowarp = !_mnv.Autowarp; RefreshExecControls(); }, out _exWarpBg, out _exWarpLbl);
-            VectorResources.SetTopLeft(_exWarpBg.rectTransform, 8f, 6f, 94f, 20f);
+            VectorResources.SetTopLeft(_exWarpBg.rectTransform, 8f, 5f, 94f, 20f);
 
             VectorResources.CreateButton("ExRcs", c, "RCS ONLY", 7.4f, () => { _mnv.RcsOnly = !_mnv.RcsOnly; RefreshExecControls(); }, out _exRcsBg, out _exRcsLbl);
-            VectorResources.SetTopLeft(_exRcsBg.rectTransform, 106f, 6f, 94f, 20f);
+            VectorResources.SetTopLeft(_exRcsBg.rectTransform, 106f, 5f, 94f, 20f);
 
             VectorResources.CreateButton("ExRoll", c, "KILL ROLL", 7.4f, () => { _mnv.KillRollRotation = !_mnv.KillRollRotation; RefreshExecControls(); }, out _exRollBg, out _exRollLbl);
-            VectorResources.SetTopLeft(_exRollBg.rectTransform, 204f, 6f, 94f, 20f);
+            VectorResources.SetTopLeft(_exRollBg.rectTransform, 204f, 5f, 94f, 20f);
 
             var ldL = VectorResources.CreateText("LdL", c, "LEAD", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Right, FontStyles.Bold);
-            VectorResources.SetTopLeft(ldL.rectTransform, 302f, 6f, 34f, 20f);
+            VectorResources.SetTopLeft(ldL.rectTransform, 302f, 5f, 34f, 20f);
             _exLeadInp = VectorResources.CreateInputField("LdI", c, "3", "s", 8.2f, TMP_InputField.ContentType.DecimalNumber, TextAlignmentOptions.Right);
-            VectorResources.SetTopLeft(_exLeadInp.GetComponent<RectTransform>(), 338f, 6f, 46f, 20f);
+            VectorResources.SetTopLeft(_exLeadInp.GetComponent<RectTransform>(), 338f, 5f, 46f, 20f);
             _exLeadInp.onEndEdit.AddListener(s => { if (TryParseDouble(s, out double v)) _mnv.LeadTimeSec = v; });
 
             VectorResources.CreateButton("LdRst", c, "R", 7.5f, () => { _mnv.LeadTimeSec = 3.0; RefreshExecControls(); }, out var lrBg, out _);
-            VectorResources.SetTopLeft(lrBg.rectTransform, 388f, 6f, 24f, 20f);
+            VectorResources.SetTopLeft(lrBg.rectTransform, 388f, 5f, 24f, 20f);
 
             var cnL = VectorResources.CreateText("CnL", c, "CONIC", 7.3f, VectorResources.FgMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-            VectorResources.SetTopLeft(cnL.rectTransform, 8f, 34f, 42f, 20f);
+            VectorResources.SetTopLeft(cnL.rectTransform, 8f, 32f, 42f, 20f);
             for (int i = 0; i < 5; i++)
             {
                 int mode = i;
                 VectorResources.CreateButton("Cn_" + i, c, i.ToString(), 7.6f, () => SetConicMode(mode), out _conicBgs[i], out _conicLbls[i]);
-                VectorResources.SetTopLeft(_conicBgs[i].rectTransform, 52f + i * 23f, 34f, 21f, 20f);
+                VectorResources.SetTopLeft(_conicBgs[i].rectTransform, 52f + i * 23f, 32f, 21f, 20f);
             }
             _exConicNameLbl = VectorResources.CreateText("CnName", c, "SOI ENTRY", 7.2f, VectorResources.Fg2, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, true);
-            VectorResources.SetTopLeft(_exConicNameLbl.rectTransform, 172f, 34f, 114f, 20f);
+            VectorResources.SetTopLeft(_exConicNameLbl.rectTransform, 172f, 32f, 114f, 20f);
 
-            if (_mc != null && _mc.IsInstalled)
+            if (hasMc)
             {
                 var ptL = VectorResources.CreateText("PtL", c, "PATCH", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
-                VectorResources.SetTopLeft(ptL.rectTransform, 288f, 34f, 40f, 20f);
+                VectorResources.SetTopLeft(ptL.rectTransform, 288f, 32f, 40f, 20f);
 
                 VectorResources.CreateButton("PtDn", c, "-", 9.5f, () => AdjustPatchLimit(-1), out var pdBg, out _);
-                VectorResources.SetTopLeft(pdBg.rectTransform, 332f, 34f, 22f, 20f);
+                VectorResources.SetTopLeft(pdBg.rectTransform, 332f, 32f, 22f, 20f);
 
                 _exPatchValLbl = VectorResources.CreateText("PtVal", c, "3", 8.2f, VectorResources.Accent, TextAlignmentOptions.Center, FontStyles.Bold);
-                VectorResources.SetTopLeft(_exPatchValLbl.rectTransform, 356f, 34f, 28f, 20f);
+                VectorResources.SetTopLeft(_exPatchValLbl.rectTransform, 356f, 32f, 28f, 20f);
 
                 VectorResources.CreateButton("PtUp", c, "+", 9.5f, () => AdjustPatchLimit(1), out var puBg, out _);
-                VectorResources.SetTopLeft(puBg.rectTransform, 386f, 34f, 22f, 20f);
+                VectorResources.SetTopLeft(puBg.rectTransform, 386f, 32f, 22f, 20f);
             }
 
-            // Exec Action Row (y=68..90)
-            VectorResources.CreateButton("ExNext", p, "EXEC NEXT", 8.0f, () => _mnv.ExecuteOneNode(), out _exNextBg, out _exNextLbl);
-            VectorResources.SetButtonStyle(_exNextBg, _exNextLbl, VectorResources.AmberFill, VectorResources.Amber, VectorResources.Amber);
-            VectorResources.SetTopLeft(_exNextBg.rectTransform, 0f, 68f, 136f, 22f);
+            // Exec Action Row (y=63..84)
+            VectorResources.CreateButton("ExNext", qp, "EXEC NEXT", 8.0f, () => _mnv.ExecuteOneNode(), out _exNextBg, out _exNextLbl);
+            VectorResources.SetButtonStyle(_exNextBg, _exNextLbl, VectorResources.AmberFill, Color.clear, VectorResources.Amber);
+            VectorResources.SetTopLeft(_exNextBg.rectTransform, 0f, 63f, 136f, 21f);
 
-            VectorResources.CreateButton("ExAll", p, "EXEC ALL", 8.0f, () => _mnv.ExecuteAllNodes(), out _exAllBg, out _exAllLbl);
-            VectorResources.SetButtonStyle(_exAllBg, _exAllLbl, VectorResources.OkFill, VectorResources.Ok, VectorResources.Ok);
-            VectorResources.SetTopLeft(_exAllBg.rectTransform, 142f, 68f, 136f, 22f);
+            VectorResources.CreateButton("ExAll", qp, "EXEC ALL", 8.0f, () => _mnv.ExecuteAllNodes(), out _exAllBg, out _exAllLbl);
+            VectorResources.SetButtonStyle(_exAllBg, _exAllLbl, VectorResources.OkFill, Color.clear, VectorResources.Ok);
+            VectorResources.SetTopLeft(_exAllBg.rectTransform, 142f, 63f, 136f, 21f);
 
-            VectorResources.CreateButton("ExAbort", p, "ABORT", 8.0f, () => _mnv.AbortExecution(), out _exAbortBg, out _exAbortLbl);
-            VectorResources.SetButtonStyle(_exAbortBg, _exAbortLbl, VectorResources.DangerFill, VectorResources.Danger, VectorResources.Danger);
-            VectorResources.SetTopLeft(_exAbortBg.rectTransform, 284f, 68f, 136f, 22f);
+            VectorResources.CreateButton("ExAbort", qp, "ABORT", 8.0f, () => _mnv.AbortExecution(), out _exAbortBg, out _exAbortLbl);
+            VectorResources.SetButtonStyle(_exAbortBg, _exAbortLbl, VectorResources.DangerFill, Color.clear, VectorResources.Danger);
+            VectorResources.SetTopLeft(_exAbortBg.rectTransform, 284f, 63f, 136f, 21f);
 
-            // Multi-Node Queue Scroll List (y=96..268)
-            var qHead = VectorResources.CreateText("QHead", p, "MANEUVER NODE QUEUE", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-            VectorResources.SetTopLeft(qHead.rectTransform, 2f, 96f, 200f, 13f);
+            // Multi-Node Queue Scroll List
+            var qHead = VectorResources.CreateText("QHead", qp, "MANEUVER NODE QUEUE", 7.2f, VectorResources.FgMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+            VectorResources.SetTopLeft(qHead.rectTransform, 2f, 89f, 200f, 13f);
 
-            var qHost = VectorResources.CreatePanel("QHost", p, VectorResources.WellBg, VectorResources.Line, 1f);
-            VectorResources.SetTopLeft(qHost.rectTransform, 0f, 111f, 420f, 157f);
+            float qHeight = hasMc ? 113f : (hostH - 106f);
+            var qHost = VectorResources.CreatePanel("QHost", qp, VectorResources.WellBg, Color.clear, 0f);
+            VectorResources.SetTopLeft(qHost.rectTransform, 0f, 104f, 420f, qHeight);
             PopupFrame.CreateOverlayScrollView(qHost.transform, out _queueContent);
+
+            if (hasMc)
+            {
+                // Post-burn mid-course trim strip (y=221..242)
+                _trimIdleGo = VectorResources.CreateUIObject("TrimIdle", qp);
+                VectorResources.SetTopLeft(_trimIdleGo.GetComponent<RectTransform>(), 0f, 221f, 420f, 21f);
+                VectorResources.CreateButton("TrimBtn", _trimIdleGo.transform, "POST-BURN COURSE TRIM (PREVIEW)", 7.4f, OnPostBurnTrimClicked, out var tb, out var tl);
+                VectorResources.SetButtonStyle(tb, tl, VectorResources.Surface1, Color.clear, VectorResources.Accent);
+                VectorResources.SetTopLeft(tb.rectTransform, 0f, 0f, 420f, 21f);
+
+                _trimCommitGo = VectorResources.CreateUIObject("TrimCommit", qp);
+                VectorResources.SetTopLeft(_trimCommitGo.GetComponent<RectTransform>(), 0f, 221f, 420f, 21f);
+                VectorResources.CreateButton("TrimApply", _trimCommitGo.transform, "APPLY TRIM NODE", 7.5f, () =>
+                {
+                    bool ok = _mc.ApplyPreview(out string msg);
+                    SetStatus(msg, !ok);
+                    RefreshTrimStrip();
+                    RebuildNodeQueue(FlightGlobals.ActiveVessel, true);
+                }, out var tab, out var tal);
+                VectorResources.SetButtonStyle(tab, tal, VectorResources.OkFill, Color.clear, VectorResources.Ok);
+                VectorResources.SetTopLeft(tab.rectTransform, 0f, 0f, 278f, 21f);
+
+                VectorResources.CreateButton("TrimCan", _trimCommitGo.transform, "CANCEL", 7.5f, () =>
+                {
+                    _mc.CancelPreview();
+                    RefreshTrimStrip();
+                }, out var tcb, out var tcl);
+                VectorResources.SetButtonStyle(tcb, tcl, VectorResources.DangerFill, Color.clear, VectorResources.Danger);
+                VectorResources.SetTopLeft(tcb.rectTransform, 284f, 0f, 136f, 21f);
+                _trimCommitGo.SetActive(false);
+
+                _execBurnHostGo = VectorResources.CreateUIObject("ExecBurnHost", p);
+                VectorResources.SetTopLeft(_execBurnHostGo.GetComponent<RectTransform>(), 0f, topOffset, 420f, hostH);
+                _execBurnPane = new ExecBurnPane(_execBurnHostGo.transform, _mc, SetStatus, () =>
+                {
+                    Vessel v = FlightGlobals.ActiveVessel;
+                    RefreshChainBar(v);
+                    RebuildNodeQueue(v, force: true);
+                });
+                _execBurnHostGo.SetActive(false);
+                SwitchExecSubTab(0);
+            }
+        }
+
+        private void SwitchExecSubTab(int sub)
+        {
+            _execSubTab = _execBurnPane != null ? Mathf.Clamp(sub, 0, 1) : 0;
+            if (_execQueueHostGo != null) _execQueueHostGo.SetActive(_execSubTab == 0);
+            if (_execBurnHostGo != null) _execBurnHostGo.SetActive(_execSubTab == 1);
+            for (int i = 0; i < 2; i++)
+            {
+                if (_exSubBgs[i] == null) continue;
+                VectorResources.SetSegmentedStyle(_exSubBgs[i], _exSubLbls[i], i == _execSubTab,
+                    i == 1 ? VectorResources.AmberFill : VectorResources.AccentFill,
+                    i == 1 ? VectorResources.Amber : VectorResources.Accent);
+            }
+            SyncSubPaneActivation();
+        }
+
+        private void OnPostBurnTrimClicked()
+        {
+            if (_mc == null || !_mc.IsInstalled) return;
+            bool ok = _mc.CreatePostBurnTrimNode(180.0, 150000.0, 0.0, false, previewOnly: true, out string msg);
+            SetStatus(msg, !ok);
+            RefreshTrimStrip();
+        }
+
+        private void RefreshTrimStrip()
+        {
+            if (_trimIdleGo == null || _trimCommitGo == null || _mc == null) return;
+            bool prev = _mc.HasActivePreview;
+            _trimCommitGo.SetActive(prev);
+            _trimIdleGo.SetActive(!prev);
         }
 
         private void BuildFooter()
@@ -867,6 +1062,12 @@ namespace VectorHUD.Widgets
             Transform f = _popup.FooterRect;
             _statusLbl = VectorResources.CreateText("PlStat", f, "READY", 7.6f, VectorResources.FgMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
             VectorResources.SetTopLeft(_statusLbl.rectTransform, 8f, 4f, 200f, 20f);
+
+            // Contextual post-transfer relay pill (e.g. "→ OPT BURN" / "→ REFINE", hidden unless relevant)
+            VectorResources.CreateButton("PlRelay", f, "→ REFINE", 7.4f, OnFooterRelayClicked, out _ftRelayBg, out _ftRelayLbl);
+            VectorResources.SetButtonStyle(_ftRelayBg, _ftRelayLbl, VectorResources.AccentFill, Color.clear, VectorResources.Accent);
+            VectorResources.SetTopLeft(_ftRelayBg.rectTransform, 134f, 5f, 74f, 18f);
+            _ftRelayBg.gameObject.SetActive(false);
 
             VectorResources.CreateButton("PlClear", f, "CLEAR", 7.8f, DeleteAllNodes, out _ftClearBg, out _ftClearLbl);
             VectorResources.SetButtonStyle(_ftClearBg, _ftClearLbl, Color.clear, VectorResources.Line, VectorResources.FgMuted);
@@ -881,33 +1082,63 @@ namespace VectorHUD.Widgets
             VectorResources.SetTopLeft(_ftExecBg.rectTransform, 332f, 5f, 96f, 18f);
         }
 
+        private void OnFooterRelayClicked()
+        {
+            int mode = _relayTargetMode;
+            ClearFooterRelay();
+            if (mode == 2) SelectExecSubTab(1);
+            else if (mode == 1) SelectTargetSubMode(TargetRoutePane.ModeRoute);
+        }
+
+        private void ClearFooterRelay()
+        {
+            _relayTargetMode = 0;
+            if (_ftRelayBg != null) _ftRelayBg.gameObject.SetActive(false);
+        }
+
         // =========================================================================
         // TAB & MODE SWITCHING
         // =========================================================================
         private void SwitchTab(int tab)
         {
-            int maxTab = _burstPane != null ? 4 : 3;
-            _activeTab = Mathf.Clamp(tab, 0, maxTab);
-            for (int i = 0; i < 5; i++)
+            _activeTab = Mathf.Clamp(tab, 0, 3);
+            ClearFooterRelay();
+            for (int i = 0; i < 4; i++)
             {
                 bool on = i == _activeTab;
                 _tabPanes[i].SetActive(on);
-                Color activeCol = i == 4 ? VectorResources.Accent : VectorResources.Amber;
-                VectorResources.SetButtonStyle(_tabBgs[i], _tabLbls[i],
-                    on ? activeCol : VectorResources.WellBg,
-                    on ? activeCol : VectorResources.Line,
-                    on ? VectorResources.WellBg : VectorResources.FgMuted);
+                if (_tabBgs[i] != null)
+                {
+                    VectorResources.SetButtonStyle(_tabBgs[i], _tabLbls[i],
+                        on ? VectorResources.AmberFill : VectorResources.WellBg,
+                        Color.clear,
+                        on ? VectorResources.Amber : VectorResources.FgMuted);
+                }
             }
 
-            _burstPane?.SetTabActive(_popup.IsOpen && _activeTab == 4);
+            SyncSubPaneActivation();
 
-            // Reparent shared ChainBar & OpParamWell onto active ORBIT or TARGET tab
-            if (_activeTab == 0 || _activeTab == 1)
+            // Reparent shared ChainBar & OpParamWell onto active ORBIT or TARGET (Classic) tab
+            if (_activeTab == 0)
             {
-                Transform host = _tabPanes[_activeTab].transform;
-                _chainInfoLbl.transform.parent.SetParent(host, false);
-                _tsHostGo.transform.parent.SetParent(host, false);
+                MountSharedOpControls(_tabPanes[0].transform, chainY: 0f, wellY: 76f);
                 RefreshOpSelection();
+            }
+            else if (_activeTab == 1)
+            {
+                bool showClassic = _targetRoutePane == null || _targetRoutePane.ActiveMode == TargetRoutePane.ModeClassic;
+                if (_tgtClassicHostGo != null) _tgtClassicHostGo.SetActive(showClassic);
+                if (showClassic)
+                {
+                    MountSharedOpControls(_tgtClassicHostGo.transform,
+                        chainY: _targetRoutePane != null ? 24f : 0f,
+                        wellY: _targetRoutePane != null ? 75f : 76f);
+                    RefreshOpSelection();
+                }
+                else
+                {
+                    _targetRoutePane?.SyncLive(FlightGlobals.ActiveVessel, force: true);
+                }
             }
             else if (_activeTab == 2)
             {
@@ -916,12 +1147,14 @@ namespace VectorHUD.Widgets
             }
             else if (_activeTab == 3)
             {
-                RefreshExecControls();
-                RebuildNodeQueue(FlightGlobals.ActiveVessel, force: true);
-            }
-            else if (_activeTab == 4)
-            {
-                _burstPane?.SyncLive(FlightGlobals.ActiveVessel, force: true);
+                if (_execSubTab == 1 && _execBurnPane != null)
+                    _execBurnPane.SyncLive(FlightGlobals.ActiveVessel, force: true);
+                else
+                {
+                    RefreshExecControls();
+                    RebuildNodeQueue(FlightGlobals.ActiveVessel, force: true);
+                    RefreshTrimStrip();
+                }
             }
 
             RefreshFooterButtons();
@@ -1547,6 +1780,18 @@ namespace VectorHUD.Widgets
                 : "N/A";
             if (_exPatchValLbl != null && _mc != null)
                 _exPatchValLbl.text = _mc.GetPatchLimit(v).ToString();
+
+            if (_exUndoBg != null && _mc != null)
+            {
+                bool cu = _mc.CanUndo;
+                bool cr = _mc.CanRedo;
+                VectorResources.SetButtonStyle(_exUndoBg, _exUndoLbl,
+                    cu ? VectorResources.Surface2 : VectorResources.WellBg, Color.clear,
+                    cu ? VectorResources.Fg : VectorResources.FgDim);
+                VectorResources.SetButtonStyle(_exRedoBg, _exRedoLbl,
+                    cr ? VectorResources.Surface2 : VectorResources.WellBg, Color.clear,
+                    cr ? VectorResources.Fg : VectorResources.FgDim);
+            }
         }
 
         private void AdjustPatchLimit(int delta)
@@ -1580,6 +1825,32 @@ namespace VectorHUD.Widgets
             RefreshExecControls();
         }
 
+        private string BuildQueueRowLabel(Vessel v, ManeuverNode n, int idx, double now, out Color rowCol)
+        {
+            double dv = n.GetBurnVector(n.patch ?? v.orbit).magnitude;
+            string s = $"#{idx + 1} · T-{FormatCompactTime(Math.Max(0.0, n.UT - now))} · {dv:0.0} m/s";
+            rowCol = idx == 0 ? VectorResources.Amber : VectorResources.Fg;
+
+            if (_mc != null && _mc.IsInstalled)
+            {
+                var fb = _mc.GetFiniteBurnTelemetry(idx);
+                if (fb.Valid)
+                {
+                    if (fb.ImpactWarning) { s += " · IMP!"; rowCol = VectorResources.Danger; }
+                    else if (!fb.FuelSufficient) { s += " · FUEL!"; rowCol = VectorResources.Danger; }
+                    else if (fb.GravLossDv >= 15.0) { s += $" · GL {fb.GravLossDv:0}"; }
+                }
+                var arr = _mc.GetArrivalTelemetry(idx);
+                if (arr.Valid && arr.HasEncounter && !string.IsNullOrEmpty(arr.BodyName))
+                {
+                    string b = arr.BodyName.Length > 5 ? arr.BodyName.Substring(0, 5).ToUpperInvariant() : arr.BodyName.ToUpperInvariant();
+                    s += $" · {b}";
+                    if (rowCol != VectorResources.Danger) rowCol = VectorResources.Accent;
+                }
+            }
+            return s;
+        }
+
         private void RebuildNodeQueue(Vessel v, bool force)
         {
             var nodes = v?.patchedConicSolver?.maneuverNodes;
@@ -1589,9 +1860,8 @@ namespace VectorHUD.Widgets
                 double now = Planetarium.GetUniversalTime();
                 for (int i = 0; i < count && i < _queueRowLbls.Count; i++)
                 {
-                    ManeuverNode n = nodes[i];
-                    double dv = n.GetBurnVector(n.patch ?? v.orbit).magnitude;
-                    _queueRowLbls[i].text = $"#{i + 1} · T-{FormatCompactTime(Math.Max(0.0, n.UT - now))} · {dv:0.0} m/s";
+                    _queueRowLbls[i].text = BuildQueueRowLabel(v, nodes[i], i, now, out Color rc);
+                    _queueRowLbls[i].color = rc;
                 }
                 return;
             }
@@ -1615,12 +1885,12 @@ namespace VectorHUD.Widgets
             {
                 int idx = i;
                 ManeuverNode n = nodes[i];
-                var row = VectorResources.CreatePanel("QRow_" + i, _queueContent, VectorResources.Surface1, VectorResources.LineSoft, 1f);
+                var row = VectorResources.CreatePanel("QRow_" + i, _queueContent, VectorResources.Surface1, Color.clear, 0f);
                 row.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
 
-                double dv = n.GetBurnVector(n.patch ?? v.orbit).magnitude;
-                var lbl = VectorResources.CreateText("QL", row.transform, $"#{i + 1} · T-{FormatCompactTime(Math.Max(0.0, n.UT - utNow))} · {dv:0.0} m/s",
-                    7.8f, i == 0 ? VectorResources.Amber : VectorResources.Fg, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+                string txt = BuildQueueRowLabel(v, n, i, utNow, out Color rowCol);
+                var lbl = VectorResources.CreateText("QL", row.transform, txt,
+                    7.6f, rowCol, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
                 VectorResources.SetTopLeft(lbl.rectTransform, 6f, 2f, 272f, 20f);
                 _queueRowLbls.Add(lbl);
 
@@ -1628,7 +1898,15 @@ namespace VectorHUD.Widgets
                 {
                     var cur = FlightGlobals.ActiveVessel?.patchedConicSolver?.maneuverNodes;
                     if (cur != null && idx < cur.Count && TimeWarp.fetch != null)
-                        TimeWarp.fetch.WarpTo(Math.Max(Planetarium.GetUniversalTime(), cur[idx].UT - 60.0));
+                    {
+                        double lead = 0.0;
+                        if (_mc != null && _mc.IsInstalled)
+                        {
+                            var fb = _mc.GetFiniteBurnTelemetry(idx);
+                            if (fb.Valid && fb.PreBurnSec > 0.1) lead = fb.PreBurnSec;
+                        }
+                        TimeWarp.fetch.WarpTo(Math.Max(Planetarium.GetUniversalTime(), cur[idx].UT - lead - 60.0));
+                    }
                 }, out var wb, out _);
                 VectorResources.SetTopLeft(wb.rectTransform, 282f, 3f, 44f, 18f);
 
@@ -1640,6 +1918,7 @@ namespace VectorHUD.Widgets
                     var cur = FlightGlobals.ActiveVessel?.patchedConicSolver?.maneuverNodes;
                     if (cur != null && idx < cur.Count)
                     {
+                        _mc?.RecordUndoBeforeEdit(idx);
                         cur[idx].RemoveSelf();
                         RebuildNodeQueue(FlightGlobals.ActiveVessel, true);
                     }
@@ -1691,6 +1970,36 @@ namespace VectorHUD.Widgets
             {
                 RefreshChainBar(v);
                 RebuildNodeQueue(v, true);
+                EvaluatePostTransferRelay(v);
+            }
+        }
+
+        private void EvaluatePostTransferRelay(Vessel v)
+        {
+            ClearFooterRelay();
+            if (_activeTab != 2 || _mc == null || !_mc.IsInstalled || _ftRelayBg == null) return;
+            var nodes = v?.patchedConicSolver?.maneuverNodes;
+            if (nodes == null || nodes.Count == 0) return;
+
+            int lastIdx = nodes.Count - 1;
+            var fb = _mc.GetFiniteBurnTelemetry(lastIdx);
+            if (fb.Valid && (!fb.FuelSufficient || fb.ImpactWarning || fb.TotalBurnSec >= 240.0 || fb.GravLossDv >= 25.0))
+            {
+                _relayTargetMode = 2;
+                _ftRelayLbl.text = "→ OPT BURN";
+                VectorResources.SetButtonStyle(_ftRelayBg, _ftRelayLbl, VectorResources.AmberFill, Color.clear, VectorResources.Amber);
+                _ftRelayBg.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_statusLbl.rectTransform, 8f, 4f, 122f, 20f);
+                return;
+            }
+
+            if (FlightGlobals.fetch?.VesselTarget is CelestialBody)
+            {
+                _relayTargetMode = 1;
+                _ftRelayLbl.text = "→ REFINE";
+                VectorResources.SetButtonStyle(_ftRelayBg, _ftRelayLbl, VectorResources.AccentFill, Color.clear, VectorResources.Accent);
+                _ftRelayBg.gameObject.SetActive(true);
+                VectorResources.SetTopLeft(_statusLbl.rectTransform, 8f, 4f, 122f, 20f);
             }
         }
 
@@ -1709,11 +2018,14 @@ namespace VectorHUD.Widgets
 
         private void RefreshFooterButtons()
         {
-            bool canNode = !_isTrackingStation && _activeTab != 3 && _activeTab != 4;
+            if (_ftClearBg == null || _ftCreateBg == null || _ftExecBg == null || _statusLbl == null) return;
+            bool targetUsesClassic = _targetRoutePane == null || _targetRoutePane.ActiveMode == TargetRoutePane.ModeClassic;
+            bool canNode = !_isTrackingStation && (_activeTab == 0 || _activeTab == 2 || (_activeTab == 1 && targetUsesClassic));
             _ftClearBg.gameObject.SetActive(!_isTrackingStation);
             _ftCreateBg.gameObject.SetActive(canNode);
             _ftExecBg.gameObject.SetActive(canNode);
-            VectorResources.SetTopLeft(_statusLbl.rectTransform, 8f, 4f, canNode ? 200f : 350f, 20f);
+            bool hasRelay = _ftRelayBg != null && _ftRelayBg.gameObject.activeSelf;
+            VectorResources.SetTopLeft(_statusLbl.rectTransform, 8f, 4f, hasRelay ? 122f : (canNode ? 200f : 350f), 20f);
             VectorResources.SetTopLeft(_ftClearBg.rectTransform, canNode ? 212f : 378f, 5f, 50f, 18f);
             if (_activeTab == 2 && _xferMode == 0)
             {
@@ -1729,10 +2041,22 @@ namespace VectorHUD.Widgets
 
         private void SyncLive(Vessel v, bool forceRebuild)
         {
-            if (_activeTab == 0 || _activeTab == 1)
+            if (_activeTab == 0)
             {
                 RefreshChainBar(v);
-                if (_activeTab == 1) RefreshTargetHeader(v);
+            }
+            else if (_activeTab == 1)
+            {
+                if (_targetRoutePane != null && _targetRoutePane.ActiveMode != TargetRoutePane.ModeClassic)
+                {
+                    _targetRoutePane.SyncLive(v, forceRebuild);
+                }
+                else
+                {
+                    RefreshChainBar(v);
+                    RefreshTargetHeader(v);
+                    _targetRoutePane?.SyncLive(v, forceRebuild);
+                }
             }
             else if (_activeTab == 2)
             {
@@ -1787,12 +2111,16 @@ namespace VectorHUD.Widgets
             }
             else if (_activeTab == 3)
             {
-                RefreshExecControls();
-                RebuildNodeQueue(v, forceRebuild);
-            }
-            else if (_activeTab == 4)
-            {
-                _burstPane?.SyncLive(v, forceRebuild);
+                if (_execSubTab == 1 && _execBurnPane != null)
+                {
+                    _execBurnPane.SyncLive(v, forceRebuild);
+                }
+                else
+                {
+                    RefreshExecControls();
+                    RebuildNodeQueue(v, forceRebuild);
+                    RefreshTrimStrip();
+                }
             }
         }
 
@@ -1825,6 +2153,7 @@ namespace VectorHUD.Widgets
 
         private void RefreshTargetHeader(Vessel v)
         {
+            if (_tgtNameLbl == null || _tgtStatsLbl == null) return;
             var tgt = FlightGlobals.fetch?.VesselTarget;
             if (tgt == null || v?.orbit == null)
             {
@@ -1849,6 +2178,7 @@ namespace VectorHUD.Widgets
 
         private void SetStatus(string msg, bool isErr)
         {
+            if (_statusLbl == null) return;
             _statusLbl.text = string.IsNullOrEmpty(msg) ? "READY" : msg.ToUpperInvariant();
             _statusLbl.color = isErr ? VectorResources.Danger : VectorResources.Ok;
         }

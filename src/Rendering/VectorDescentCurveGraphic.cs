@@ -128,12 +128,6 @@ namespace VectorHUD.Rendering
                 if (active)
                     VectorAA.AddCircleOutline(vh, _pts[i], 6.0f, 20, 1.2f, VectorResources.Accent, aa);
             }
-
-            // 1px outer frame seam
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMax - 1f, r.xMax, r.yMax, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMin + 1f, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMin + 1f, r.yMax, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMax - 1f, r.yMin, r.xMax, r.yMax, VectorResources.Line);
         }
 
         private float SampleDegAtFrac(float f)

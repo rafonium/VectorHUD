@@ -26,52 +26,17 @@ namespace VectorHUD.Core
         TrackingStation = 2
     }
 
-    public enum WidgetLayoutVariant
-    {
-        Default = 0,
-        HorizontalSlim = 1,
-        Vertical = 2,
-        VerticalSlim = 3
-    }
-
     public enum ReentryGuidMode
     {
         Direct = 0,
         BankSTurn = 1
     }
 
-    public sealed class WidgetLayoutEntry
+    public enum StagingBehaviorMode
     {
-        public string Id;
-        public float X;
-        public float Y;
-        public float Scale = 1f;
-        public bool Visible = true;
-        public bool WingOpen = false;
-        public WidgetLayoutVariant Variant = WidgetLayoutVariant.Default;
-
-        // Edge-anchored persistence so dynamically-sized widgets (e.g. ManeuverWidget with/without node,
-        // PinnedStrip) stay locked to right/bottom corners across node toggles, shape changes, and reloads!
-        public bool HasEdgeAnchors;
-        public bool AnchorRight;
-        public float RightOffset;
-        public bool AnchorBottom;
-        public float BottomOffset;
-
-        public void CopyGeometryFrom(WidgetLayoutEntry src)
-        {
-            if (src == null) return;
-            X = src.X;
-            Y = src.Y;
-            Scale = src.Scale;
-            WingOpen = src.WingOpen;
-            Variant = src.Variant;
-            HasEdgeAnchors = src.HasEdgeAnchors;
-            AnchorRight = src.AnchorRight;
-            RightOffset = src.RightOffset;
-            AnchorBottom = src.AnchorBottom;
-            BottomOffset = src.BottomOffset;
-        }
+        Smart = 0,
+        Manual = 1,
+        AutoHide = 2
     }
 
     public sealed class ShortcutBinding
@@ -131,22 +96,26 @@ namespace VectorHUD.Core
     }
 
     /// <summary>
-    /// Persists VectorHUD settings, per-scene widget layouts, telemetry slot selections,
-    /// and custom shortcuts inside PluginData/*.cfg (immune to ModuleManager cache invalidation).
+    /// Persists VectorHUD v2 Fixed 4-Corner Flight Deck settings, per-scene corner visibility,
+    /// telemetry slot selections (6 Essential + 8 Extended), reentry/guidance parameters,
+    /// and custom shortcuts/macros inside PluginData/*.cfg (immune to ModuleManager cache invalidation).
     /// </summary>
     public sealed class VectorHudSettings
     {
         public static VectorHudSettings Instance { get; private set; }
 
+        public const int PrimarySlotCapacity = 6;
+        public const int ExtendedSlotCapacity = 8;
+
         public NavBallTheme NavTheme = NavBallTheme.SpaceXDark;
         public AltitudeFormatMode AltitudeFormat = AltitudeFormatMode.AutoMetric;
         public float MasterScale = 1.0f;
         public float BoxOpacity = 1.0f;
+        public float CornerMargin = 12f;
+        public float ModuleGap = 6f;
         public bool ShowProfiler = false;
-        public bool SnapToEdges = false;
         public bool UseStockSasForGuidance = false;
-        public bool ShowKeysOnStrip = false;
-        public bool ShowStripManageButton = true;
+        public StagingBehaviorMode StagingMode = StagingBehaviorMode.Smart;
 
         // Reentry Guidance / NASA Energy Management & Deorbit Planner settings
         public ReentryGuidMode ReentryMode = ReentryGuidMode.BankSTurn;
@@ -160,7 +129,7 @@ namespace VectorHUD.Core
         public int ReentryMaxOrbitsScan = 12;
         public int ReentryForcedPass = -1; // -1=AUTO, 0..23=specific orbit
         public float ReentryMaxG = 4.5f;
-        public float ReentryTaemDistKm = 0f; // 0 = auto body-scaled standoff (e.g. ~38 km RSS Earth, ~3.6 km Kerbin)
+        public float ReentryTaemDistKm = 0f;
         public bool ReentryOnlineAeroBias = true;
         public bool ReentryAoAModulation = true;
         public bool ReentryShowFootprint = true;
@@ -174,13 +143,13 @@ namespace VectorHUD.Core
         public bool ReentryInvertLift = false;
 
         // TAEM -> HAC -> Final Approach -> Pilot Handoff settings
-        public bool ReentryEnableTaemHac = true;         // Auto-fly TAEM ACQ -> HAC -> Final Approach (Spaceplanes)
-        public bool ReentryAutoSpeedbrake = true;        // Proportional ModuleAeroSurface energy/speed control
-        public bool ReentryAutoRcsOff = true;            // Auto-disable RCS once aero surfaces have full authority (q >= 2 kPa)
-        public int ReentryHandoffMode = 0;               // 0=StickOverride (+ DH safety), 1=AutoDisengage at Final Gate
-        public int ReentryRunwayEndPref = 0;             // 0=AUTO (best entry alignment), 1=RWY A (e.g. 09), 2=RWY B (e.g. 27)
-        public float ReentryGlideslopeDeg = 12.0f;       // Magnitude in degrees (12.0 -> -12.0 deg Shuttle spaceplane glideslope)
-        public float ReentryCustomRunwayHdgDeg = 90.0f;  // Used only for custom map-picked targets outside KSC/KSCSwitcher
+        public bool ReentryEnableTaemHac = true;
+        public bool ReentryAutoSpeedbrake = true;
+        public bool ReentryAutoRcsOff = true;
+        public int ReentryHandoffMode = 0; // 0=StickOverride (+ DH safety), 1=AutoDisengage at Final Gate
+        public int ReentryRunwayEndPref = 0; // 0=AUTO, 1=RWY A, 2=RWY B
+        public float ReentryGlideslopeDeg = 12.0f;
+        public float ReentryCustomRunwayHdgDeg = 90.0f;
 
         // Stock HUD & Mod UI visibility flags
         public bool HideStockNavBall = true;
@@ -197,25 +166,27 @@ namespace VectorHUD.Core
         public bool HideTwpUi = true;
         public bool HideMoarConicsUi = true;
 
-        // Customizable Altimetry/KER telemetry slots (10 primary + 5 extended)
+        // 4-Corner Deck Telemetry Slots: 6 breathable Essential + 8 Expanded Drawer
         public readonly List<string> PrimaryTelemetrySlots = new List<string>
         {
-            "ap", "tap", "pe", "tpe", "dynq", "mach", "aoa", "inc", "ecc", "per"
+            "ap", "tap", "pe", "tpe", "dynq", "mach"
         };
 
         public readonly List<string> ExtendedTelemetrySlots = new List<string>
         {
-            "sma", "lan", "critpct", "hotskin", "shmaxk"
+            "aoa", "inc", "ecc", "per", "sma", "lan", "critpct", "shmaxk"
         };
 
-        // User-pinned custom resources shown on Systems Monitor Core (max 2)
+        // User-pinned custom resources shown on Ship & Crew Core (max 2)
         public readonly List<string> PinnedResources = new List<string>();
 
         // User-defined multi-step Shortcut Macros
         public readonly List<ShortcutMacro> Macros = new List<ShortcutMacro>();
 
-        private readonly Dictionary<HudSceneProfile, Dictionary<string, WidgetLayoutEntry>> _layouts =
-            new Dictionary<HudSceneProfile, Dictionary<string, WidgetLayoutEntry>>();
+        // Per-scene visibility for the 4-Corner Deck panels:
+        // "timewarp", "director", "altimetry", "resources", "nav", "staging", "maneuver"
+        private readonly Dictionary<HudSceneProfile, Dictionary<string, bool>> _sceneVisibility =
+            new Dictionary<HudSceneProfile, Dictionary<string, bool>>();
 
         public readonly Dictionary<string, ShortcutBinding> Shortcuts =
             new Dictionary<string, ShortcutBinding>(StringComparer.OrdinalIgnoreCase);
@@ -243,31 +214,88 @@ namespace VectorHUD.Core
         private void InitDefaults()
         {
             foreach (HudSceneProfile p in Enum.GetValues(typeof(HudSceneProfile)))
-                _layouts[p] = new Dictionary<string, WidgetLayoutEntry>(StringComparer.OrdinalIgnoreCase);
+                _sceneVisibility[p] = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
-            ApplyDefaultLayout(HudSceneProfile.Flight);
-            ApplyDefaultLayout(HudSceneProfile.MapView);
-            ApplyDefaultLayout(HudSceneProfile.TrackingStation);
+            ApplyDefaultVisibility(HudSceneProfile.Flight);
+            ApplyDefaultVisibility(HudSceneProfile.MapView);
+            ApplyDefaultVisibility(HudSceneProfile.TrackingStation);
 
             ResetDefaultShortcuts(clearExisting: true);
+        }
+
+        public void ApplyDefaultVisibility(HudSceneProfile profile)
+        {
+            var map = _sceneVisibility[profile];
+            map.Clear();
+
+            if (profile == HudSceneProfile.Flight)
+            {
+                map["timewarp"]  = true;
+                map["director"]  = true;
+                map["altimetry"] = true;
+                map["resources"] = true;
+                map["nav"]       = true;
+                map["staging"]   = true;
+                map["maneuver"]  = true;
+            }
+            else if (profile == HudSceneProfile.MapView)
+            {
+                map["timewarp"]  = true;
+                map["director"]  = true;
+                map["altimetry"] = true;
+                map["resources"] = false;
+                map["nav"]       = true;
+                map["staging"]   = false;
+                map["maneuver"]  = true;
+            }
+            else
+            {
+                map["timewarp"]  = true;
+                map["director"]  = false;
+                map["altimetry"] = true;
+                map["resources"] = false;
+                map["nav"]       = false;
+                map["staging"]   = false;
+                map["maneuver"]  = false;
+            }
+        }
+
+        public bool IsPanelVisible(HudSceneProfile profile, string id)
+        {
+            if (_sceneVisibility.TryGetValue(profile, out var map) && map.TryGetValue(id, out bool v))
+                return v;
+            return true;
+        }
+
+        public void SetPanelVisible(HudSceneProfile profile, string id, bool visible)
+        {
+            if (!_sceneVisibility.TryGetValue(profile, out var map))
+            {
+                map = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                _sceneVisibility[profile] = map;
+            }
+            map[id] = visible;
         }
 
         public void ResetDefaultShortcuts(bool clearExisting = false)
         {
             if (clearExisting) Shortcuts.Clear();
+            // 100% KSP flight-safe defaults: zero Ctrl/Shift (throttle), zero Space (staging),
+            // zero Alt+W/A/S/D/Q/E/X (trim/reset trim), zero Alt+L (stock staging lock).
             SetDefaultShortcut("hud.edit", false, true, false, KeyCode.F8, false, 0);
-            SetDefaultShortcut("hud.palette", true, false, false, KeyCode.Space, false, 1);
-            SetDefaultShortcut("hud.planner", false, true, false, KeyCode.M, true, 10, "PLAN");
-            SetDefaultShortcut("mc.burst", false, true, true, KeyCode.M, false, 15, "BURST");
-            SetDefaultShortcut("mc.perf", false, true, true, KeyCode.C, false, 16, "PERF");
-            SetDefaultShortcut("hud.launch", false, true, false, KeyCode.A, true, 20, "ASCENT");
-            SetDefaultShortcut("hud.reentry", false, true, false, KeyCode.T, true, 30, "REENTRY");
-            SetDefaultShortcut("act.execnode", false, true, false, KeyCode.X, true, 40, "EXEC");
+            SetDefaultShortcut("hud.palette", false, true, false, KeyCode.BackQuote, false, 1);
+            SetDefaultShortcut("hud.fmc", false, true, false, KeyCode.F, false, 5, "FMC");
+            SetDefaultShortcut("hud.planner", false, true, false, KeyCode.M, false, 10, "PLAN");
+            SetDefaultShortcut("mc.burst", false, true, false, KeyCode.B, false, 15, "BURN");
+            SetDefaultShortcut("mc.perf", false, true, false, KeyCode.C, false, 16, "PERF");
+            SetDefaultShortcut("hud.launch", false, true, false, KeyCode.G, false, 20, "ASCENT");
+            SetDefaultShortcut("hud.reentry", false, true, false, KeyCode.T, false, 30, "REENTRY");
+            SetDefaultShortcut("act.execnode", false, true, false, KeyCode.N, false, 40, "EXEC");
             SetDefaultShortcut("act.killrot", false, true, false, KeyCode.K, false, 45, "HOLD");
             SetDefaultShortcut("sys.planemode", false, true, false, KeyCode.P, false, 48, "PLANE");
             SetDefaultShortcut("sys.solar", false, true, false, KeyCode.None, false, 50, "SOLAR");
-            SetDefaultShortcut("mj.landing", false, true, false, KeyCode.L, true, 60, "LAND");
-            SetDefaultShortcut("mj.docking", false, true, false, KeyCode.D, true, 70, "DOCK");
+            SetDefaultShortcut("mj.landing", false, true, false, KeyCode.J, false, 60, "LAND");
+            SetDefaultShortcut("mj.docking", false, true, false, KeyCode.I, false, 70, "DOCK");
             SetDefaultShortcut("mj.rendezvous", false, true, false, KeyCode.R, false, 80, "RDV");
         }
 
@@ -278,176 +306,6 @@ namespace VectorHUD.Core
                 CommandId = id, Ctrl = ctrl, Alt = alt, Shift = shift, Key = key, Pinned = pinned,
                 Order = order, CustomLabel = customLabel ?? string.Empty, ColorTag = 0, Enabled = true
             };
-        }
-
-        public void ApplyDefaultLayout(HudSceneProfile profile)
-        {
-            var map = _layouts[profile];
-            map.Clear();
-
-            float sw = Screen.width > 0 ? Screen.width : 1920f;
-            float sh = Screen.height > 0 ? Screen.height : 1080f;
-
-            if (profile == HudSceneProfile.Flight)
-            {
-                map["timewarp"]  = new WidgetLayoutEntry { Id = "timewarp",  X = 12f, Y = 12f, Scale = 1f, Visible = true };
-                map["altimetry"] = new WidgetLayoutEntry { Id = "altimetry", X = Mathf.Round((sw - 352f) * 0.5f), Y = 12f, Scale = 1f, Visible = true };
-                map["resources"] = new WidgetLayoutEntry { Id = "resources", X = sw - 244f, Y = 12f, Scale = 1f, Visible = true };
-                map["staging"]   = new WidgetLayoutEntry { Id = "staging",   X = 12f, Y = sh - 284f, Scale = 1f, Visible = true };
-                map["nav"]       = new WidgetLayoutEntry { Id = "nav",       X = Mathf.Round((sw - 380f) * 0.5f), Y = sh - 318f, Scale = 1f, Visible = true };
-                map["maneuver"]  = new WidgetLayoutEntry { Id = "maneuver",  X = Mathf.Round((sw - 380f) * 0.5f) + 392f, Y = sh - 134f, Scale = 1f, Visible = true };
-                map["crew"]      = new WidgetLayoutEntry { Id = "crew",      X = sw - 108f, Y = sh - 122f, Scale = 1f, Visible = true };
-                map["pinned"]    = new WidgetLayoutEntry { Id = "pinned",    X = 12f, Y = 78f, Scale = 1f, Visible = true };
-            }
-            else if (profile == HudSceneProfile.MapView)
-            {
-                // Geometry is always shared with Flight; MapView only owns per-widget visibility!
-                if (!_layouts.TryGetValue(HudSceneProfile.Flight, out var fltMap) || fltMap.Count == 0)
-                    ApplyDefaultLayout(HudSceneProfile.Flight);
-                fltMap = _layouts[HudSceneProfile.Flight];
-                foreach (var kv in fltMap)
-                {
-                    bool mapVis = kv.Key == "timewarp" || kv.Key == "altimetry" || kv.Key == "nav" || kv.Key == "maneuver" || kv.Key == "pinned";
-                    var copy = new WidgetLayoutEntry { Id = kv.Key, Visible = mapVis };
-                    copy.CopyGeometryFrom(kv.Value);
-                    map[kv.Key] = copy;
-                }
-            }
-            else
-            {
-                map["timewarp"]  = new WidgetLayoutEntry { Id = "timewarp",  X = 12f, Y = 12f, Scale = 1f, Visible = true };
-                map["altimetry"] = new WidgetLayoutEntry { Id = "altimetry", X = Mathf.Round((sw - 352f) * 0.5f), Y = 12f, Scale = 1f, Visible = true };
-                map["resources"] = new WidgetLayoutEntry { Id = "resources", X = sw - 244f, Y = 12f, Scale = 1f, Visible = false };
-                map["staging"]   = new WidgetLayoutEntry { Id = "staging",   X = 12f, Y = sh - 284f, Scale = 1f, Visible = false };
-                map["nav"]       = new WidgetLayoutEntry { Id = "nav",       X = 20f, Y = 20f, Scale = 1f, Visible = false };
-                map["maneuver"]  = new WidgetLayoutEntry { Id = "maneuver",  X = 20f, Y = 20f, Scale = 1f, Visible = false };
-                map["crew"]      = new WidgetLayoutEntry { Id = "crew",      X = 20f, Y = 20f, Scale = 1f, Visible = false };
-                map["pinned"]    = new WidgetLayoutEntry { Id = "pinned",    X = 12f, Y = 78f, Scale = 1f, Visible = false };
-            }
-        }
-
-        public WidgetLayoutEntry GetLayout(HudSceneProfile profile, string id)
-        {
-            var map = _layouts[profile];
-            if (!map.TryGetValue(id, out WidgetLayoutEntry entry))
-            {
-                entry = new WidgetLayoutEntry { Id = id, X = 32f, Y = 32f, Scale = 1f, Visible = true };
-                map[id] = entry;
-            }
-            return entry;
-        }
-
-        /// <summary>
-        /// Canonical shared geometry entry: Flight and MapView share identical position, scale,
-        /// variant, wing state, and edge anchors; TrackingStation keeps its own geometry.
-        /// </summary>
-        public WidgetLayoutEntry GetGeometryEntry(HudSceneProfile profile, string id)
-        {
-            HudSceneProfile geomProfile = profile == HudSceneProfile.TrackingStation
-                ? HudSceneProfile.TrackingStation
-                : HudSceneProfile.Flight;
-            return GetLayout(geomProfile, id);
-        }
-
-        public bool IsWidgetVisible(HudSceneProfile profile, string id)
-        {
-            return GetLayout(profile, id).Visible;
-        }
-
-        public void SetWidgetVisible(HudSceneProfile profile, string id, bool visible)
-        {
-            GetLayout(profile, id).Visible = visible;
-        }
-
-        public void SyncMapGeometryFromFlight()
-        {
-            if (!_layouts.TryGetValue(HudSceneProfile.Flight, out var flt)) return;
-            foreach (var kv in flt)
-            {
-                var mapEntry = GetLayout(HudSceneProfile.MapView, kv.Key);
-                mapEntry.CopyGeometryFrom(kv.Value);
-            }
-        }
-
-        public static bool SupportsVariant(string widgetId, WidgetLayoutVariant variant)
-        {
-            if (variant == WidgetLayoutVariant.Default) return true;
-            if (string.IsNullOrEmpty(widgetId)) return false;
-
-            switch (widgetId.ToLowerInvariant())
-            {
-                case "altimetry":
-                case "maneuver":
-                case "timewarp":
-                case "resources":
-                    return true;
-                case "staging":
-                    return variant == WidgetLayoutVariant.HorizontalSlim;
-                case "crew":
-                    return variant == WidgetLayoutVariant.HorizontalSlim
-                        || variant == WidgetLayoutVariant.VerticalSlim;
-                case "pinned":
-                    return variant == WidgetLayoutVariant.Vertical
-                        || variant == WidgetLayoutVariant.VerticalSlim;
-                case "nav":
-                    return variant == WidgetLayoutVariant.Vertical;
-                default:
-                    return false;
-            }
-        }
-
-        public static WidgetLayoutVariant SanitizeVariant(string widgetId, WidgetLayoutVariant requested)
-        {
-            return SupportsVariant(widgetId, requested) ? requested : WidgetLayoutVariant.Default;
-        }
-
-        /// <summary>
-        /// Resolves the best matching variant when applying a scene-wide preset (DEF / H-SLIM / VERT / V-SLIM).
-        /// For modules already slim on that axis by default (e.g. Staging is already V-Slim, Pinned is already H-Slim),
-        /// falls back cleanly to their native equivalent instead of leaving them mismatched.
-        /// </summary>
-        public static WidgetLayoutVariant ResolveBatchPresetVariant(string widgetId, WidgetLayoutVariant preset)
-        {
-            if (SupportsVariant(widgetId, preset)) return preset;
-            if (string.IsNullOrEmpty(widgetId)) return WidgetLayoutVariant.Default;
-
-            string id = widgetId.ToLowerInvariant();
-            if (preset == WidgetLayoutVariant.VerticalSlim)
-            {
-                if (id == "staging") return WidgetLayoutVariant.Default; // already vertical slim
-                if (id == "nav") return WidgetLayoutVariant.Vertical;
-            }
-            else if (preset == WidgetLayoutVariant.Vertical)
-            {
-                if (id == "staging") return WidgetLayoutVariant.Default; // already vertical
-                if (id == "crew") return WidgetLayoutVariant.Default;    // already compact vertical
-            }
-            else if (preset == WidgetLayoutVariant.HorizontalSlim)
-            {
-                if (id == "pinned") return WidgetLayoutVariant.Default;  // already horizontal slim
-            }
-            return WidgetLayoutVariant.Default;
-        }
-
-        public static WidgetLayoutVariant GetNextSupportedVariant(string widgetId, WidgetLayoutVariant current)
-        {
-            WidgetLayoutVariant[] order =
-            {
-                WidgetLayoutVariant.Default,
-                WidgetLayoutVariant.HorizontalSlim,
-                WidgetLayoutVariant.Vertical,
-                WidgetLayoutVariant.VerticalSlim
-            };
-            int start = 0;
-            for (int i = 0; i < order.Length; i++)
-                if (order[i] == current) { start = i; break; }
-
-            for (int step = 1; step <= order.Length; step++)
-            {
-                WidgetLayoutVariant cand = order[(start + step) % order.Length];
-                if (SupportsVariant(widgetId, cand)) return cand;
-            }
-            return WidgetLayoutVariant.Default;
         }
 
         public void LoadAll()
@@ -465,11 +323,11 @@ namespace VectorHUD.Core
                         if (n.HasValue("AltitudeFormat") && Enum.TryParse(n.GetValue("AltitudeFormat"), out AltitudeFormatMode af)) AltitudeFormat = af;
                         if (n.HasValue("MasterScale") && float.TryParse(n.GetValue("MasterScale"), out float ms)) MasterScale = Mathf.Clamp(ms, 0.75f, 1.30f);
                         if (n.HasValue("BoxOpacity") && float.TryParse(n.GetValue("BoxOpacity"), out float bo)) BoxOpacity = Mathf.Clamp01(bo);
+                        if (n.HasValue("CornerMargin") && float.TryParse(n.GetValue("CornerMargin"), out float cm)) CornerMargin = Mathf.Clamp(cm, 0f, 32f);
+                        if (n.HasValue("ModuleGap") && float.TryParse(n.GetValue("ModuleGap"), out float mg)) ModuleGap = Mathf.Clamp(mg, 0f, 24f);
                         if (n.HasValue("ShowProfiler") && bool.TryParse(n.GetValue("ShowProfiler"), out bool sp)) ShowProfiler = sp;
-                        ReadBool(n, "SnapToEdges", ref SnapToEdges);
                         ReadBool(n, "UseStockSasForGuidance", ref UseStockSasForGuidance);
-                        ReadBool(n, "ShowKeysOnStrip", ref ShowKeysOnStrip);
-                        ReadBool(n, "ShowStripManageButton", ref ShowStripManageButton);
+                        if (n.HasValue("StagingMode") && Enum.TryParse(n.GetValue("StagingMode"), out StagingBehaviorMode sm)) StagingMode = sm;
 
                         if (n.HasValue("ReentryMode") && Enum.TryParse(n.GetValue("ReentryMode"), out ReentryGuidMode rm)) ReentryMode = rm;
                         if (n.HasValue("ReentryVehicleClass") && int.TryParse(n.GetValue("ReentryVehicleClass"), out int rvc)) ReentryVehicleClass = Mathf.Clamp(rvc, 0, 2);
@@ -516,6 +374,8 @@ namespace VectorHUD.Core
                         ReadBool(n, "HideTwpUi", ref HideTwpUi);
                         ReadBool(n, "HideMoarConicsUi", ref HideMoarConicsUi);
 
+                        // Migrate cleanly from legacy 10+5 slot configs into 6 Essential + 8 Extended
+                        var overflow = new List<string>();
                         string prim = n.GetValue("PrimaryTelemetry");
                         if (!string.IsNullOrEmpty(prim))
                         {
@@ -523,7 +383,11 @@ namespace VectorHUD.Core
                             foreach (string s in prim.Split(','))
                             {
                                 string tr = s.Trim();
-                                if (tr.Length > 0) PrimaryTelemetrySlots.Add(tr);
+                                if (tr.Length == 0) continue;
+                                if (PrimaryTelemetrySlots.Count < PrimarySlotCapacity)
+                                    PrimaryTelemetrySlots.Add(tr);
+                                else
+                                    overflow.Add(tr);
                             }
                         }
 
@@ -531,10 +395,13 @@ namespace VectorHUD.Core
                         if (!string.IsNullOrEmpty(ext))
                         {
                             ExtendedTelemetrySlots.Clear();
+                            for (int i = 0; i < overflow.Count && ExtendedTelemetrySlots.Count < ExtendedSlotCapacity; i++)
+                                if (!ExtendedTelemetrySlots.Contains(overflow[i])) ExtendedTelemetrySlots.Add(overflow[i]);
                             foreach (string s in ext.Split(','))
                             {
                                 string tr = s.Trim();
-                                if (tr.Length > 0) ExtendedTelemetrySlots.Add(tr);
+                                if (tr.Length == 0 || ExtendedTelemetrySlots.Count >= ExtendedSlotCapacity) continue;
+                                if (!ExtendedTelemetrySlots.Contains(tr)) ExtendedTelemetrySlots.Add(tr);
                             }
                         }
 
@@ -554,43 +421,26 @@ namespace VectorHUD.Core
                     }
                 }
 
-                string layoutsPath = Path.Combine(_pluginDataDir, "layouts.cfg");
-                if (File.Exists(layoutsPath))
+                // Load v2 per-scene visibility (or gently honor visibility flags from legacy layouts.cfg)
+                string deckPath = Path.Combine(_pluginDataDir, "deck.cfg");
+                if (File.Exists(deckPath))
                 {
-                    ConfigNode root = ConfigNode.Load(layoutsPath);
-                    ConfigNode ln = root?.GetNode("VECTORHUD_LAYOUTS") ?? root;
-                    if (ln != null)
+                    ConfigNode root = ConfigNode.Load(deckPath);
+                    ConfigNode dn = root?.GetNode("VECTORHUD_DECK") ?? root;
+                    if (dn != null)
                     {
                         foreach (HudSceneProfile p in Enum.GetValues(typeof(HudSceneProfile)))
                         {
-                            ConfigNode pn = ln.GetNode(p.ToString());
+                            ConfigNode pn = dn.GetNode(p.ToString());
                             if (pn == null) continue;
-                            foreach (ConfigNode wn in pn.GetNodes("WIDGET"))
+                            foreach (ConfigNode.Value val in pn.values)
                             {
-                                string id = wn.GetValue("id");
-                                if (string.IsNullOrEmpty(id)) continue;
-                                var e = GetLayout(p, id);
-                                if (float.TryParse(wn.GetValue("x"), out float x)) e.X = x;
-                                if (float.TryParse(wn.GetValue("y"), out float y)) e.Y = y;
-                                if (float.TryParse(wn.GetValue("scale"), out float sc)) e.Scale = Mathf.Clamp(sc, 0.70f, 1.35f);
-                                if (bool.TryParse(wn.GetValue("visible"), out bool vis)) e.Visible = vis;
-                                if (bool.TryParse(wn.GetValue("wingOpen"), out bool wo)) e.WingOpen = wo;
-                                if (wn.HasValue("variant") && Enum.TryParse(wn.GetValue("variant"), out WidgetLayoutVariant v))
-                                    e.Variant = SanitizeVariant(id, v);
-                                if (wn.HasValue("anchorRight") || wn.HasValue("anchorBottom"))
-                                {
-                                    e.HasEdgeAnchors = true;
-                                    ReadBool(wn, "anchorRight", ref e.AnchorRight);
-                                    if (float.TryParse(wn.GetValue("rightOffset"), out float ro)) e.RightOffset = Mathf.Max(0f, ro);
-                                    ReadBool(wn, "anchorBottom", ref e.AnchorBottom);
-                                    if (float.TryParse(wn.GetValue("bottomOffset"), out float bo2)) e.BottomOffset = Mathf.Max(0f, bo2);
-                                }
+                                if (bool.TryParse(val.value, out bool vis))
+                                    SetPanelVisible(p, val.name, vis);
                             }
                         }
                     }
                 }
-                // Enforce Flight <-> MapView shared geometry on load (preserves MapView Visible flags!)
-                SyncMapGeometryFromFlight();
 
                 string scPath = Path.Combine(_pluginDataDir, "shortcuts.cfg");
                 if (File.Exists(scPath))
@@ -642,14 +492,41 @@ namespace VectorHUD.Core
                         }
                     }
                 }
-                // Ensure newly added built-in commands receive clean default strip label & hotkey on existing configs
                 if (!Shortcuts.ContainsKey("sys.planemode"))
                     SetDefaultShortcut("sys.planemode", false, true, false, KeyCode.P, false, 48, "PLANE");
+                if (!Shortcuts.ContainsKey("hud.fmc"))
+                    SetDefaultShortcut("hud.fmc", false, true, false, KeyCode.F, false, 5, "FMC");
+
+                // Auto-migrate legacy built-in shortcuts that collided with KSP throttle (Ctrl/Shift),
+                // staging (Space), trim (Alt+A/D/X), or stock staging lock (Alt+L) without disturbing custom user binds.
+                bool migrated = false;
+                migrated |= MigrateLegacyBinding("hud.palette",  true,  false, false, KeyCode.Space, false, true, false, KeyCode.BackQuote);
+                migrated |= MigrateLegacyBinding("mc.burst",     false, true,  true,  KeyCode.M,     false, true, false, KeyCode.B);
+                migrated |= MigrateLegacyBinding("mc.perf",      false, true,  true,  KeyCode.C,     false, true, false, KeyCode.C);
+                migrated |= MigrateLegacyBinding("hud.launch",   false, true,  false, KeyCode.A,     false, true, false, KeyCode.G);
+                migrated |= MigrateLegacyBinding("act.execnode", false, true,  false, KeyCode.X,     false, true, false, KeyCode.N);
+                migrated |= MigrateLegacyBinding("mj.landing",   false, true,  false, KeyCode.L,     false, true, false, KeyCode.J);
+                migrated |= MigrateLegacyBinding("mj.docking",   false, true,  false, KeyCode.D,     false, true, false, KeyCode.I);
+                if (migrated) SaveAll();
             }
             catch (Exception ex)
             {
                 Debug.LogWarning("[VectorHUD] Failed loading PluginData config: " + ex.Message);
             }
+        }
+
+        private bool MigrateLegacyBinding(
+            string id,
+            bool oldCtrl, bool oldAlt, bool oldShift, KeyCode oldKey,
+            bool newCtrl, bool newAlt, bool newShift, KeyCode newKey)
+        {
+            if (!Shortcuts.TryGetValue(id, out ShortcutBinding b) || b == null) return false;
+            if (b.Ctrl != oldCtrl || b.Alt != oldAlt || b.Shift != oldShift || b.Key != oldKey) return false;
+            b.Ctrl = newCtrl;
+            b.Alt = newAlt;
+            b.Shift = newShift;
+            b.Key = newKey;
+            return true;
         }
 
         public void SaveAll()
@@ -661,11 +538,11 @@ namespace VectorHUD.Core
                 sn.AddValue("AltitudeFormat", AltitudeFormat.ToString());
                 sn.AddValue("MasterScale", MasterScale.ToString("0.###"));
                 sn.AddValue("BoxOpacity", BoxOpacity.ToString("0.###"));
+                sn.AddValue("CornerMargin", CornerMargin.ToString("0.##"));
+                sn.AddValue("ModuleGap", ModuleGap.ToString("0.##"));
                 sn.AddValue("ShowProfiler", ShowProfiler.ToString());
-                sn.AddValue("SnapToEdges", SnapToEdges.ToString());
                 sn.AddValue("UseStockSasForGuidance", UseStockSasForGuidance.ToString());
-                sn.AddValue("ShowKeysOnStrip", ShowKeysOnStrip.ToString());
-                sn.AddValue("ShowStripManageButton", ShowStripManageButton.ToString());
+                sn.AddValue("StagingMode", StagingMode.ToString());
                 sn.AddValue("ReentryMode", ReentryMode.ToString());
                 sn.AddValue("ReentryVehicleClass", ReentryVehicleClass.ToString());
                 sn.AddValue("ReentryUseAutoAoA", ReentryUseAutoAoA.ToString());
@@ -716,36 +593,17 @@ namespace VectorHUD.Core
                 sRoot.AddNode(sn);
                 sRoot.Save(Path.Combine(_pluginDataDir, "settings.cfg"));
 
-                SyncMapGeometryFromFlight();
-                var ln = new ConfigNode("VECTORHUD_LAYOUTS");
-                foreach (var kv in _layouts)
+                var dn = new ConfigNode("VECTORHUD_DECK");
+                foreach (var kv in _sceneVisibility)
                 {
                     var pn = new ConfigNode(kv.Key.ToString());
-                    foreach (var w in kv.Value.Values)
-                    {
-                        var wn = new ConfigNode("WIDGET");
-                        wn.AddValue("id", w.Id);
-                        wn.AddValue("x", Mathf.RoundToInt(w.X).ToString());
-                        wn.AddValue("y", Mathf.RoundToInt(w.Y).ToString());
-                        wn.AddValue("scale", w.Scale.ToString("0.###"));
-                        wn.AddValue("visible", w.Visible.ToString());
-                        wn.AddValue("wingOpen", w.WingOpen.ToString());
-                        if (w.Variant != WidgetLayoutVariant.Default)
-                            wn.AddValue("variant", w.Variant.ToString());
-                        if (w.HasEdgeAnchors)
-                        {
-                            wn.AddValue("anchorRight", w.AnchorRight.ToString());
-                            wn.AddValue("rightOffset", Mathf.RoundToInt(w.RightOffset).ToString());
-                            wn.AddValue("anchorBottom", w.AnchorBottom.ToString());
-                            wn.AddValue("bottomOffset", Mathf.RoundToInt(w.BottomOffset).ToString());
-                        }
-                        pn.AddNode(wn);
-                    }
-                    ln.AddNode(pn);
+                    foreach (var pkv in kv.Value)
+                        pn.AddValue(pkv.Key, pkv.Value.ToString());
+                    dn.AddNode(pn);
                 }
-                var lRoot = new ConfigNode();
-                lRoot.AddNode(ln);
-                lRoot.Save(Path.Combine(_pluginDataDir, "layouts.cfg"));
+                var dRoot = new ConfigNode();
+                dRoot.AddNode(dn);
+                dRoot.Save(Path.Combine(_pluginDataDir, "deck.cfg"));
 
                 var kn = new ConfigNode("VECTORHUD_SHORTCUTS");
                 foreach (var b in Shortcuts.Values)

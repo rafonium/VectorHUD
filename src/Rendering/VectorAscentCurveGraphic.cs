@@ -140,12 +140,6 @@ namespace VectorHUD.Rendering
             {
                 VectorAA.AddCircleFilled(vh, liveDot, 2.9f, 16, VectorResources.Ok, aa);
             }
-
-            // Crisp 1px outer frame border
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMax - 1f, r.xMax, r.yMax, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMin + 1f, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMin, r.yMin, r.xMin + 1f, r.yMax, VectorResources.Line);
-            VectorRectGraphic.AddQuad(vh, r.xMax - 1f, r.yMin, r.xMax, r.yMax, VectorResources.Line);
         }
 
         private static void AddVerticalGradQuad(VertexHelper vh, float x0, float y0, float x1, float y1, Color bot, Color top)
